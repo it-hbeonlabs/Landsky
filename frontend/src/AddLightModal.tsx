@@ -1,1 +1,2 @@
-export { AddLightModal as default, AddLightModal } from './components/AddLightModal';
+export { AddLightModal as default } from './components/AddLightModal';
+export { AddLightModal } from './components/AddLightModal';

@@ -1,13 +1,20 @@
 import React, { useState } from 'react';
 import {
-  Sun, User, Lock, Save, Shield,
-  Clock, Send, CheckCircle
+  Sun,
+  User,
+  Lock,
+  Save,
+  Shield,
+  Clock,
+  Send,
+  CheckCircle
 } from 'lucide-react';
 import { useAppStore } from '../store/useAppStore';
 
 const SERVER_IP = import.meta.env.VITE_SERVER_IP || (typeof window !== 'undefined' ? `${window.location.protocol}//${window.location.hostname}:5001` : 'http://localhost:5001');
 import { fetchWithAuth } from '../utils/api';
 import { AddLightModal } from '../components/AddLightModal';
+
 
 function SectionCard({ title, icon, children }: { title: string; icon: React.ReactNode; children: React.ReactNode }) {
   return (
@@ -137,11 +144,11 @@ export function Settings() {
     }
   };
 
-  const [delayValue, setDelayValue] = useState<number | ''>(20);
+  const [delayValue, setDelayValue] = useState<number>(20);
   const [isBroadcasting, setIsBroadcasting] = useState(false);
 
   const handleBroadcastDelay = async () => {
-    if (delayValue === '' || delayValue < 20) {
+    if (delayValue < 20) {
       alert("Minimum delay allowed is 20 seconds.");
       return;
     }
@@ -338,7 +345,7 @@ export function Settings() {
                 type="number"
                 min={20}
                 value={delayValue}
-                onChange={(e) => setDelayValue(e.target.value === '' ? '' : Number(e.target.value))}
+                onChange={(e) => setDelayValue(Number(e.target.value))}
                 className="w-full bg-black/5 dark:bg-white/5 border border-[var(--panel-border)] rounded-xl px-4 py-2 text-sm focus:outline-none focus:border-primary transition-colors font-mono"
               />
               <p className="text-[10px] text-[var(--text-secondary)] mt-1">Minimum value: 20s (Converted to {Number(delayValue) * 10} for transmission)</p>
@@ -346,7 +353,7 @@ export function Settings() {
             <div className="pt-5">
               <button
                 onClick={handleBroadcastDelay}
-                disabled={isBroadcasting || delayValue === '' || delayValue < 20}
+                disabled={isBroadcasting || delayValue < 20}
                 className="px-6 py-2.5 rounded-xl bg-primary text-white font-bold text-sm hover:brightness-110 transition-all flex items-center gap-2 disabled:opacity-50 disabled:cursor-not-allowed"
               >
                 {isBroadcasting ? (

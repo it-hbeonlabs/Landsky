@@ -1,40 +1,65 @@
-name: LANDSKY Production Deployment
+name: Landsky Production Deployment
 
 on:
   push:
     branches:
       - main
-  workflow_dispatch:
+
+permissions:
+  contents: read
 
 concurrency:
   group: landsky-production
   cancel-in-progress: false
 
 jobs:
+
   deploy:
-    name: Deploy LANDSKY
+
+    name: Deploy Landsky to Production
+
     runs-on: ubuntu-latest
 
     steps:
-      - name: Checkout repository
+
+      - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Deploy to LANDSKY production server
-        uses: appleboy/ssh-action@v1.2.2
-        with:
-          host: ${{ secrets.LANDSKY_HOST }}
-          username: ${{ secrets.LANDSKY_USER }}
-          key: ${{ secrets.LANDSKY_SSH_KEY }}
-          port: 22
-          script_stop: true
-          script: |
-            cd /root/landsky
+      - name: Deploy to Production Server
+        env:
+          DEPLOY_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+          DEPLOY_USER: ${{ secrets.DEPLOY_USER }}
+        run: |
 
-            echo "Starting LANDSKY deployment..."
+          set -Eeuo pipefail
 
-            # Ensure script is executable
-            chmod +x ./deploy/deploy.sh
-            
-            ./deploy/deploy.sh
+          DEPLOY_HOST="66.116.227.217"
+          DEPLOY_PORT="22"
 
-            echo "LANDSKY deployment finished."
+          echo "Preparing SSH..."
+
+          mkdir -p ~/.ssh
+          chmod 700 ~/.ssh
+
+          printf '%s\n' "$DEPLOY_KEY" > ~/.ssh/landsky_deploy
+          chmod 600 ~/.ssh/landsky_deploy
+
+          echo "Scanning production server..."
+
+          ssh-keyscan \
+            -p "$DEPLOY_PORT" \
+            -H "$DEPLOY_HOST" \
+            >> ~/.ssh/known_hosts
+
+          chmod 600 ~/.ssh/known_hosts
+
+          echo "Connecting to production server..."
+
+          ssh \
+            -i ~/.ssh/landsky_deploy \
+            -p "$DEPLOY_PORT" \
+            -o BatchMode=yes \
+            -o StrictHostKeyChecking=yes \
+            "$DEPLOY_USER@$DEPLOY_HOST"
+
+          echo "Production deployment successful."
