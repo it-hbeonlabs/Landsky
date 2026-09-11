@@ -164,7 +164,7 @@ export function Register({ onGoToLogin }: { onGoToLogin: () => void }) {
                 </motion.div>
               )}
 
-              <form onSubmit={handleSubmit} className={`space-y-4 relative ${shake ? "animate-shake" : ""}`}>
+              <form onSubmit={handleSubmit} className="space-y-4 relative">
                 <div className="grid grid-cols-2 gap-4">
                   <div>
                     <label className="block text-xs font-bold text-[var(--text-secondary)] uppercase tracking-widest mb-2">First Name</label>
