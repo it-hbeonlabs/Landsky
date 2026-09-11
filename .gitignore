@@ -5,7 +5,7 @@ dist-ssr
 *.local
 
 # Environment files
-frontend/.env.production
+
 frontend/src.backup-*/
 
 # PM2 and IDE
