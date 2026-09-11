@@ -1,6 +1,13 @@
 import React, { useState } from 'react';
 import {
-  Sun, User, Lock, Save, Shield, Clock, Send, CheckCircle
+  Sun,
+  User,
+  Lock,
+  Save,
+  Shield,
+  Clock,
+  Send,
+  CheckCircle
 } from 'lucide-react';
 import { useAppStore } from '../store/useAppStore';
 
