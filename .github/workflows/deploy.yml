@@ -28,12 +28,13 @@ jobs:
       - name: Deploy to Production Server
         env:
           DEPLOY_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
-          DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
           DEPLOY_USER: ${{ secrets.DEPLOY_USER }}
-          DEPLOY_PORT: ${{ secrets.DEPLOY_PORT }}
         run: |
 
           set -Eeuo pipefail
+
+          DEPLOY_HOST="66.116.227.217"
+          DEPLOY_PORT="22"
 
           echo "Preparing SSH..."
 
@@ -41,8 +42,9 @@ jobs:
           chmod 700 ~/.ssh
 
           printf '%s\n' "$DEPLOY_KEY" > ~/.ssh/landsky_deploy
-
           chmod 600 ~/.ssh/landsky_deploy
+
+          echo "Scanning production server..."
 
           ssh-keyscan \
             -p "$DEPLOY_PORT" \
@@ -51,7 +53,7 @@ jobs:
 
           chmod 600 ~/.ssh/known_hosts
 
-          echo "Connecting to production..."
+          echo "Connecting to production server..."
 
           ssh \
             -i ~/.ssh/landsky_deploy \
@@ -61,4 +63,3 @@ jobs:
             "$DEPLOY_USER@$DEPLOY_HOST"
 
           echo "Production deployment successful."
-
