@@ -25,10 +25,12 @@ export const createAuthSlice = (set: any) => ({
         });
         return true;
       }
-      return false;
-    } catch (error) {
+      
+      const errData = await response.json().catch(() => ({}));
+      throw new Error(errData.error || 'Invalid credentials');
+    } catch (error: any) {
       console.error("Login failed:", error);
-      return false;
+      throw new Error(error.message === 'Failed to fetch' ? 'Network error: Cannot reach server.' : error.message || 'Login failed');
     }
   },
   register: async (userData: any) => {

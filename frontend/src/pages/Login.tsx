@@ -32,11 +32,12 @@ export function Login({ onGoToRegister }: { onGoToRegister?: () => void }) {
     // Optional artificial delay for animation
     await new Promise((r) => setTimeout(r, 600));
 
-    const ok = await login(username.trim(), password);
-    setLoading(false);
-
-    if (!ok) {
-      setError('Invalid credentials. Please try again.');
+    try {
+      await login(username.trim(), password);
+      setLoading(false);
+    } catch (err: any) {
+      setLoading(false);
+      setError(err.message || 'Invalid credentials. Please try again.');
       setShake(true);
       setTimeout(() => setShake(false), 600);
     }

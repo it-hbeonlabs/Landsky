@@ -158,7 +158,7 @@ export function Register({ onGoToLogin }: { onGoToLogin: () => void }) {
             className="relative z-10 w-full max-w-md mx-4"
           >
             <div className="glass-panel rounded-2xl border glowing-border p-8 shadow-2xl relative overflow-hidden group">
-              <div className="absolute inset-0 bg-gradient-to-br from-primary/5 to-transparent opacity-0 group-hover:opacity-100 transition-opacity duration-500" />
+              <div className="absolute inset-0 bg-gradient-to-br from-primary/5 to-transparent opacity-0 group-hover:opacity-100 transition-opacity duration-500 pointer-events-none" />
               
               <div className="text-center mb-8 relative">
                 <div className="w-16 h-16 bg-primary/10 rounded-full flex items-center justify-center mx-auto mb-4 border border-primary/20">
@@ -351,7 +351,7 @@ export function Register({ onGoToLogin }: { onGoToLogin: () => void }) {
                 </motion.button>
               </form>
 
-              <div className="mt-6 text-center">
+              <div className="mt-6 text-center relative z-10">
                 <p className="text-[var(--text-secondary)] text-sm">
                   Already have an account?{' '}
                   <button type="button" onClick={onGoToLogin} className="text-primary hover:text-white transition-colors font-semibold">

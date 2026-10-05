@@ -244,12 +244,21 @@ router.post("/login", async (req, res) => {
       return res.status(401).json({ error: "Invalid credentials" });
     }
 
-    const user = rows[0];
+    let authenticatedUser = null;
 
-    const passwordMatch = await bcrypt.compare(password, user.password);
-    if (!passwordMatch) {
+    for (const row of rows) {
+      const passwordMatch = await bcrypt.compare(password, row.password);
+      if (passwordMatch) {
+        authenticatedUser = row;
+        break;
+      }
+    }
+
+    if (!authenticatedUser) {
       return res.status(401).json({ error: "Invalid credentials" });
     }
+
+    const user = authenticatedUser;
 
     const accessToken = generateAccessToken(user);
 
