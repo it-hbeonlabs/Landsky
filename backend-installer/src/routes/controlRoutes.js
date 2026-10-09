@@ -2,7 +2,7 @@
  * Control Routes — handles streetlight control commands.
  * 
  * Receives commands from the frontend and sends downlink payloads
- * directly to TTS via the Application Server API.
+ * directly to ChirpStack via the Application Server API.
  * 
  * Now also logs every command to light_action_logs in the database.
  * Converted for MySQL (using mysql2/promise).
@@ -10,13 +10,13 @@
 
 const express = require("express");
 const router = express.Router();
-const { sendDownlink } = require("../services/ttsApiService");
+const { sendDownlink } = require("../services/chirpstackApiService");
 const { setTargetCommand } = require("../services/commandStore");
 const pool = require("../config/db");
 const { authenticate } = require("../middleware/auth");
 
 // ── Payload Encoders ───────────────────────────────────────────────────────────
-// TTS downlink payload is a SINGLE BYTE: the brightness value (0–100 decimal).
+// ChirpStack downlink payload is a SINGLE BYTE: the brightness value (0–100 decimal).
 //   0x00 = off (0%)
 //   0x0A = 10%
 //   0x64 = 100% (full brightness)
@@ -117,7 +117,7 @@ router.post("/control", async (req, res) => {
   }
 
   try {
-    // Send the downlink via TTS API
+    // Send the downlink via ChirpStack API
     await sendDownlink(device_id, hexPayload, 1);
     console.log(`✅ Downlink sent: ${device_id} → 0x${hexPayload} (${parseInt(hexPayload, 16)}%)`);
 
@@ -207,7 +207,7 @@ router.post("/set-delay", authenticate, async (req, res) => {
           console.error(`   -> Failed to send DELAY to ${deviceId}:`, err.message);
         }
         
-        // Wait 500ms between lights to prevent TTS rate limiting
+        // Wait 500ms between lights to prevent ChirpStack rate limiting
         await new Promise(resolve => setTimeout(resolve, 500));
       }
       console.log(`✅ Broadcast of DELAY command completed.`);

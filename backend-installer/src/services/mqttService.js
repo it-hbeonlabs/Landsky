@@ -1,8 +1,8 @@
 /**
- * MQTT Service — subscribes to TTS uplink topics for live telemetry.
+ * MQTT Service — subscribes to ChirpStack uplink topics for live telemetry.
  * 
- * TTS publishes uplink messages on:
- *   v3/{app_id}@{tenant_id}/devices/{device_id}/up
+ * ChirpStack publishes uplink messages on:
+ *   application/+/device/+/event/up
  * 
  * We parse the decoded_payload from the uplink and:
  *   1. Store it in the in-memory telemetry store (fast reads)
@@ -13,37 +13,49 @@
 const mqtt = require("mqtt");
 const { updateTelemetry, getTelemetry } = require("./telemetryStore");
 const { getTargetCommand, clearTargetCommand, incrementRetry } = require("./commandStore");
-const { sendDownlink } = require("./ttsApiService");
 const pool = require("../config/db");
+
+const deviceDevEuiMap = new Map();
 
 let client = null;
 
 function initMqttClient() {
-  const host = process.env.TTS_MQTT_HOST || "13.205.43.53";
-  const port = process.env.TTS_MQTT_PORT || "1883";
-  const username = process.env.TTS_MQTT_USERNAME || "";
-  const password = process.env.TTS_MQTT_PASSWORD || "";
-
-  const url = `mqtt://${host}:${port}`;
+  const host = process.env.CHIRPSTACK_MQTT_HOST || "66.116.227.217";
+  const port = process.env.CHIRPSTACK_MQTT_PORT || "1883";
+  const username = process.env.CHIRPSTACK_MQTT_USERNAME || "landsky";
+  const password = process.env.CHIRPSTACK_MQTT_PASSWORD || "Landsky@MQTT2026!";
+  
+  const protocol = port === "8883" ? "mqtts" : "mqtt";
+  const url = `${protocol}://${host}:${port}`;
 
   console.log(`🔌 Connecting to MQTT broker: ${url}`);
   console.log(`   Username: ${username}`);
 
-  client = mqtt.connect(url, {
+  const options = {
     username,
     password,
     clientId: `smartlight-backend-${Date.now()}`,
     clean: true,
     connectTimeout: 10000,
     reconnectPeriod: 5000,
-  });
+  };
+
+  if (protocol === "mqtts") {
+    // For self-signed certificates
+    options.rejectUnauthorized = false;
+    options.secureProtocol = "TLSv1_2_method";
+  }
+
+  client = mqtt.connect(url, options);
 
   client.on("connect", () => {
-    console.log("✅ MQTT connected to TTS broker");
+    console.log("✅ MQTT connected to ChirpStack broker");
 
-    // Subscribe to all device uplinks for our application
-    // TTS topic format: v3/{app_id}@{tenant_id}/devices/+/up
-    const topic = `v3/${username}/devices/+/up`;
+    const appId = process.env.CHIRPSTACK_APP_ID || "+";
+    const devEui = process.env.CHIRPSTACK_DEV_EUI || "+";
+
+    // Subscribe to ChirpStack uplink events
+    const topic = `application/${appId}/device/${devEui}/event/up`;
     
     client.subscribe(topic, { qos: 0 }, (err) => {
       if (err) {
@@ -52,43 +64,83 @@ function initMqttClient() {
         console.log(`📡 Subscribed to: ${topic}`);
       }
     });
+
+    // Subscribe to Gateway diagnostic topics since API polling is disabled
+    const gwTopics = ["+/gateway/+/state/conn", "+/gateway/+/event/stats"];
+    client.subscribe(gwTopics, { qos: 0 }, (err) => {
+      if (err) {
+        console.error("❌ MQTT subscribe error (gateways):", err.message);
+      } else {
+        console.log(`📡 Subscribed to: ${gwTopics.join(", ")}`);
+      }
+    });
   });
 
   client.on("message", async (topic, message) => {
     try {
-      const payload = JSON.parse(message.toString());
-      
-      // Extract device ID from topic: v3/.../devices/{deviceId}/up
-      const topicParts = topic.split("/");
-      const deviceIdx = topicParts.indexOf("devices");
-      const deviceId = deviceIdx >= 0 ? topicParts[deviceIdx + 1] : "unknown";
+      // ── Handle Gateway Topics ───────────────────────────────────────────────
+      if (topic.includes("/gateway/")) {
+        const parts = topic.split("/");
+        // Format is typically: region/gateway/GATEWAY_ID/event/...
+        const gwId = parts[2]; 
+        
+        if (gwId) {
+          try {
+             let isConnected = true;
+             if (topic.endsWith("/state/conn")) {
+               try {
+                 const gwPayload = JSON.parse(message.toString());
+                 if (gwPayload.state === "DISCONNECTED") {
+                   isConnected = false;
+                 }
+               } catch (e) {
+                 // Fallback if binary Protobuf payload
+                 if (message.toString().includes("DISCONNECTED")) {
+                   isConnected = false;
+                 }
+               }
+             }
+             await pool.query(
+               "UPDATE gateways SET connection_status = ?, last_seen = CURRENT_TIMESTAMP WHERE eui = ?",
+               [isConnected, gwId]
+             );
+          } catch (err) {
+             console.error(`❌ DB error updating gateway ${gwId}:`, err.message);
+          }
+        }
+        return; // Skip device telemetry processing for gateway events
+      }
 
-      // Extract the decoded payload from uplink message
-      const uplinkMsg = payload.uplink_message;
-      if (!uplinkMsg) {
-        console.log(`⚠️  No uplink_message in message for ${deviceId}`);
+      // ── Handle Device Telemetry ─────────────────────────────────────────────
+      const payload = JSON.parse(message.toString());
+      const deviceId = payload.deviceInfo ? payload.deviceInfo.deviceName : "unknown";
+      const devEui = payload.deviceInfo ? payload.deviceInfo.devEui : null;
+      const appId = payload.deviceInfo ? payload.deviceInfo.applicationId : null;
+
+      if (deviceId !== "unknown" && devEui && appId) {
+        deviceDevEuiMap.set(deviceId, { devEui, appId });
+      }
+
+      let telemetryData = {};
+
+      if (payload.object && Object.keys(payload.object).length > 0) {
+        telemetryData = parseDecodedPayload(payload.object);
+      } else if (payload.data) {
+        telemetryData = parseRawPayload(payload.data);
+      } else {
+        console.log(`⚠️  No object or data in message for ${deviceId}`);
         return;
       }
 
-      // Try decoded_payload first, then fall back to raw frm_payload
-      let telemetryData = {};
-
-      if (uplinkMsg.decoded_payload) {
-        telemetryData = parseDecodedPayload(uplinkMsg.decoded_payload);
-      } else if (uplinkMsg.frm_payload) {
-        // Raw base64 payload — parse the MS51 driver response
-        telemetryData = parseRawPayload(uplinkMsg.frm_payload);
-      }
-
       // Add radio metadata
-      if (uplinkMsg.rx_metadata && uplinkMsg.rx_metadata.length > 0) {
-        const rx = uplinkMsg.rx_metadata[0];
+      if (payload.rxInfo && payload.rxInfo.length > 0) {
+        const rx = payload.rxInfo[0];
         telemetryData.rssi = rx.rssi;
         telemetryData.snr = rx.snr;
       }
 
       // Add f_port for reference
-      telemetryData.f_port = uplinkMsg.f_port;
+      telemetryData.f_port = payload.fPort;
 
       console.log(`📨 Telemetry [${deviceId}]:`, JSON.stringify(telemetryData).slice(0, 120));
 
@@ -200,12 +252,12 @@ function initMqttClient() {
 
 /**
  * Persist telemetry data to the database.
- * 1. Looks up the light by its TTS device name
+ * 1. Looks up the light by its ChirpStack device name
  * 2. UPSERTs into light_status
  * 3. Updates lights.last_seen_time, connection_status, fault_status
  */
 async function persistTelemetryToDb(deviceId, data) {
-  // Find the light by name (TTS device_id matches lights.name)
+  // Find the light by name (ChirpStack device_id matches lights.name)
   const [lightRows] = await pool.query(
     "SELECT id, fault_status FROM lights WHERE name = ?",
     [deviceId]
@@ -249,80 +301,109 @@ async function persistTelemetryToDb(deviceId, data) {
     console.error("❌ Error calculating power saved:", err.message);
   }
 
-  // UPSERT light_status
-  await pool.query(`
-    INSERT INTO light_status (
-      light_id, brightness_percent, fault_status,
-      input_current_mA, input_frequency_Hz, input_power_W, input_voltage_V,
-      internal_temp_C, lamp_on_time_hours, led_mode, led_power_W,
-      operating_time_hours, output_current_mA, output_voltage_V,
-      power_factor, relay_state, total_power_saved_kwh
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-    ON DUPLICATE KEY UPDATE
-      brightness_percent    = COALESCE(VALUES(brightness_percent), light_status.brightness_percent),
-      fault_status          = COALESCE(VALUES(fault_status), light_status.fault_status),
-      input_current_mA      = COALESCE(VALUES(input_current_mA), light_status.input_current_mA),
-      input_frequency_Hz    = COALESCE(VALUES(input_frequency_Hz), light_status.input_frequency_Hz),
-      input_power_W         = COALESCE(VALUES(input_power_W), light_status.input_power_W),
-      input_voltage_V       = COALESCE(VALUES(input_voltage_V), light_status.input_voltage_V),
-      internal_temp_C       = COALESCE(VALUES(internal_temp_C), light_status.internal_temp_C),
-      lamp_on_time_hours    = COALESCE(VALUES(lamp_on_time_hours), light_status.lamp_on_time_hours),
-      led_mode              = COALESCE(VALUES(led_mode), light_status.led_mode),
-      led_power_W           = COALESCE(VALUES(led_power_W), light_status.led_power_W),
-      operating_time_hours  = COALESCE(VALUES(operating_time_hours), light_status.operating_time_hours),
-      output_current_mA     = COALESCE(VALUES(output_current_mA), light_status.output_current_mA),
-      output_voltage_V      = COALESCE(VALUES(output_voltage_V), light_status.output_voltage_V),
-      power_factor          = COALESCE(VALUES(power_factor), light_status.power_factor),
-      relay_state           = COALESCE(VALUES(relay_state), light_status.relay_state),
-      total_power_saved_kwh = VALUES(total_power_saved_kwh)
-  `, [
-    lightId,
-    data.brightness_percent ?? null,
-    data.fault_status ?? null,
-    data.input_current_mA ?? null,
-    data.input_frequency_Hz ?? null,
-    data.input_power_W ?? null,
-    data.input_voltage_V ?? null,
-    data.internal_temp_C ?? null,
-    data.lamp_on_time_hours ?? null,
-    data.led_mode ?? null,
-    data.led_power_W ?? null,
-    data.operating_time_hours ?? null,
-    data.output_current_mA ?? null,
-    data.output_voltage_V ?? null,
-    data.power_factor ?? null,
-    data.relay_state ?? null,
-    newTotalSavedKwh
-  ]);
+  try {
+    // UPSERT light_status
+    await pool.query(`
+      INSERT INTO light_status (
+        light_id, brightness_percent, fault_status,
+        input_current_mA, input_frequency_Hz, input_power_W, input_voltage_V,
+        internal_temp_C, lamp_on_time_hours, led_mode, led_power_W,
+        operating_time_hours, output_current_mA, output_voltage_V,
+        power_factor, relay_state, total_power_saved_kwh
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      ON DUPLICATE KEY UPDATE
+        brightness_percent    = COALESCE(?, light_status.brightness_percent),
+        fault_status          = COALESCE(?, light_status.fault_status),
+        input_current_mA      = COALESCE(?, light_status.input_current_mA),
+        input_frequency_Hz    = COALESCE(?, light_status.input_frequency_Hz),
+        input_power_W         = COALESCE(?, light_status.input_power_W),
+        input_voltage_V       = COALESCE(?, light_status.input_voltage_V),
+        internal_temp_C       = COALESCE(?, light_status.internal_temp_C),
+        lamp_on_time_hours    = COALESCE(?, light_status.lamp_on_time_hours),
+        led_mode              = COALESCE(?, light_status.led_mode),
+        led_power_W           = COALESCE(?, light_status.led_power_W),
+        operating_time_hours  = COALESCE(?, light_status.operating_time_hours),
+        output_current_mA     = COALESCE(?, light_status.output_current_mA),
+        output_voltage_V      = COALESCE(?, light_status.output_voltage_V),
+        power_factor          = COALESCE(?, light_status.power_factor),
+        relay_state           = COALESCE(?, light_status.relay_state),
+        total_power_saved_kwh = ?
+    `, [
+      // INSERT values
+      lightId,
+      data.brightness_percent ?? null,
+      data.fault_status ?? null,
+      data.input_current_mA ?? null,
+      data.input_frequency_Hz ?? null,
+      data.input_power_W ?? null,
+      data.input_voltage_V ?? null,
+      data.internal_temp_C ?? null,
+      data.lamp_on_time_hours ?? null,
+      data.led_mode ?? null,
+      data.led_power_W ?? null,
+      data.operating_time_hours ?? null,
+      data.output_current_mA ?? null,
+      data.output_voltage_V ?? null,
+      data.power_factor ?? null,
+      data.relay_state ?? null,
+      newTotalSavedKwh,
+      
+      // UPDATE values
+      data.brightness_percent ?? null,
+      data.fault_status ?? null,
+      data.input_current_mA ?? null,
+      data.input_frequency_Hz ?? null,
+      data.input_power_W ?? null,
+      data.input_voltage_V ?? null,
+      data.internal_temp_C ?? null,
+      data.lamp_on_time_hours ?? null,
+      data.led_mode ?? null,
+      data.led_power_W ?? null,
+      data.operating_time_hours ?? null,
+      data.output_current_mA ?? null,
+      data.output_voltage_V ?? null,
+      data.power_factor ?? null,
+      data.relay_state ?? null,
+      newTotalSavedKwh
+    ]);
+  } catch (err) {
+    console.error(`❌ DB error UPSERTING light_status for ${deviceId}:`, err.message);
+  }
 
-  // Update lights table
-  const faultVal = data.fault_status;
-  const dbFaultStatus = (faultVal && faultVal !== "0" && faultVal !== "active" && faultVal !== "Normal") ? "fault" : "active";
+  try {
+    // Update lights table
+    const faultVal = data.fault_status;
+    const dbFaultStatus = (faultVal && faultVal !== "0" && faultVal !== "active" && faultVal !== "Normal") ? "fault" : "active";
 
-  await pool.query(`
-    UPDATE lights
-    SET last_seen_time    = CURRENT_TIMESTAMP,
-        connection_status = 'on',
-        fault_status      = ?,
-        updated_at        = CURRENT_TIMESTAMP
-    WHERE id = ?
-  `, [dbFaultStatus, lightId]);
+    await pool.query(`
+      UPDATE lights
+      SET last_seen_time    = CURRENT_TIMESTAMP,
+          connection_status = 'on',
+          fault_status      = ?,
+          updated_at        = CURRENT_TIMESTAMP
+      WHERE id = ?
+    `, [dbFaultStatus, lightId]);
+    console.log(`✅ Marked ${deviceId} as ONLINE in DB.`);
+  } catch (err) {
+    console.error(`❌ DB error UPDATING lights table for ${deviceId}:`, err.message);
+  }
 
   // Insert into alerts table if transitioning to fault
+  const dbFaultStatus = (data.fault_status && data.fault_status !== "0" && data.fault_status !== "active" && data.fault_status !== "Normal") ? "fault" : "active";
   if (dbFaultStatus === "fault" && lightRows[0].fault_status !== "fault") {
     try {
       let realProblem = "Hardware Fault";
-      let detailMsg = `Device reported fault status: ${faultVal}`;
+      let detailMsg = `Device reported fault status: ${data.fault_status}`;
 
-      if (faultVal === "1" || faultVal === 1) {
+      if (data.fault_status === "1" || data.fault_status === 1) {
         realProblem = "SHORT CIRCUIT";
         detailMsg = "FAULT: Short circuit on LED output!";
-      } else if (faultVal === "2" || faultVal === 2) {
+      } else if (data.fault_status === "2" || data.fault_status === 2) {
         realProblem = "OPEN CIRCUIT";
         detailMsg = "FAULT: Open circuit on LED output!";
       } else {
-        realProblem = `Unknown Fault (${faultVal})`;
-        detailMsg = `Unknown fault code: ${faultVal}`;
+        realProblem = `Unknown Fault (${data.fault_status})`;
+        detailMsg = `Unknown fault code: ${data.fault_status}`;
       }
 
       await pool.query(`
@@ -336,8 +417,8 @@ async function persistTelemetryToDb(deviceId, data) {
 }
 
 /**
- * Parse the TTS decoded_payload into our telemetry format.
- * The payload decoder on TTS should output fields like:
+ * Parse the ChirpStack decoded_payload into our telemetry format.
+ * The payload decoder on ChirpStack should output fields like:
  *   brightness_percent, output_current_mA, output_voltage_V, led_power_W, etc.
  */
 function parseDecodedPayload(decoded) {
@@ -430,7 +511,53 @@ function getMqttClient() {
   return client;
 }
 
+/**
+ * Send a downlink command to a device via ChirpStack MQTT.
+ */
+function sendDownlink(deviceId, hexPayload, fPort = 1) {
+  return new Promise(async (resolve, reject) => {
+    if (!client || !client.connected) {
+      return reject(new Error("MQTT client not connected"));
+    }
+    
+    let meta = deviceDevEuiMap.get(deviceId);
+    
+    if (!meta) {
+      // If not in memory, try to fetch it from the database
+      try {
+        const [rows] = await pool.query("SELECT serial_number FROM lights WHERE name = ?", [deviceId]);
+        if (rows.length > 0 && rows[0].serial_number) {
+          const devEui = rows[0].serial_number;
+          const appId = process.env.CHIRPSTACK_APP_ID || "4e7bbfe6-0069-49c9-b59b-4c648a8df5ba";
+          meta = { devEui, appId };
+          deviceDevEuiMap.set(deviceId, meta);
+        } else {
+          return reject(new Error(`Cannot send downlink: No DevEUI mapped for ${deviceId}. Wait for next uplink.`));
+        }
+      } catch (err) {
+        return reject(new Error(`Database error fetching DevEUI: ${err.message}`));
+      }
+    }
+    
+    const base64Payload = Buffer.from(hexPayload, "hex").toString("base64");
+    const topic = `application/${meta.appId}/device/${meta.devEui}/command/down`;
+    const payload = JSON.stringify({
+      devEui: meta.devEui,
+      confirmed: false,
+      fPort: fPort,
+      data: base64Payload
+    });
+    
+    client.publish(topic, payload, { qos: 0 }, (err) => {
+      if (err) return reject(err);
+      console.log(`📡 Sent downlink to ${deviceId} on port ${fPort}`);
+      resolve({ success: true });
+    });
+  });
+}
+
 module.exports = {
   initMqttClient,
   getMqttClient,
+  sendDownlink,
 };

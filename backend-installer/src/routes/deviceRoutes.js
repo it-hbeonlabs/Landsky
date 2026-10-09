@@ -1,6 +1,6 @@
 /**
  * Device Routes — reads device info from the lights DB table.
- * Replaces direct TTS API queries.
+ * Replaces direct ChirpStack API queries.
  * 
  * Maintains the same response shape as before so the frontend doesn't break.
  * Converted for MySQL (using mysql2/promise).
@@ -13,7 +13,7 @@ const { authenticate } = require("../middleware/auth");
 
 /**
  * GET /api/devices
- * Returns all lights from the database, formatted like TTS devices were.
+ * Returns all lights from the database, formatted like ChirpStack devices were.
  */
 router.get("/", authenticate, async (req, res) => {
   try {
@@ -51,7 +51,7 @@ router.get("/", authenticate, async (req, res) => {
     const [rows] = await pool.query(query, values);
 
     // Transform DB row format to the frontend-friendly format
-    // (same shape the old TTS-based route returned)
+    // (same shape the old ChirpStack-based route returned)
     const formatted = rows.map((row) => ({
       id: row.name || `light-${row.id}`,
       name: row.name || `Light ${row.id}`,
@@ -61,6 +61,7 @@ router.get("/", authenticate, async (req, res) => {
       address: "",
       lat: parseFloat(row.latitude) || 0,
       lng: parseFloat(row.longitude) || 0,
+      chirpstackDeviceId: row.name || `light-${row.id}`,
       ttsDeviceId: row.name || `light-${row.id}`,
       createdAt: row.created_at || "",
       updatedAt: row.updated_at || "",
@@ -115,6 +116,7 @@ router.get("/:deviceId", async (req, res) => {
       description: "",
       devEui: row.serial_number || "",
       joinEui: "",
+      chirpstackDeviceId: row.name || `light-${row.id}`,
       ttsDeviceId: row.name || `light-${row.id}`,
       dbId: row.id,
       serialNumber: row.serial_number,

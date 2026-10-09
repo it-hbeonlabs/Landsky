@@ -1,7 +1,7 @@
 {
   "name": "smartlight-backend",
   "version": "1.0.0",
-  "description": "LandSky Smartlight Backend - replaces Node-RED with direct TTS API integration",
+  "description": "LandSky Smartlight Backend - replaces Node-RED with direct ChirpStack API integration",
   "main": "server.js",
   "scripts": {
     "start": "node server.js",

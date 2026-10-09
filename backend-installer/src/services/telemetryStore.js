@@ -1,7 +1,7 @@
 /**
  * In-Memory Telemetry Store (with DB fallback)
  * 
- * Stores the latest telemetry data received via MQTT from TTS uplinks.
+ * Stores the latest telemetry data received via MQTT from ChirpStack uplinks.
  * Each device gets its own entry keyed by device ID.
  * 
  * On startup, loadFromDb() pre-populates from light_status so data

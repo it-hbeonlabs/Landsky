@@ -182,7 +182,7 @@ export function Dashboard() {
         <KpiCard
           title="Total Lights"
           value={`${totalLights}`}
-          onClick={() => setCurrentPage('analytics') }
+          // onClick={() => setCurrentPage('analytics') }
         />
         <KpiCard
           title="Online Lights"

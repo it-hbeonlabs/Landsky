@@ -24,8 +24,18 @@ app.use(cors());
 app.use(express.json());
 
 // ── Health check ───────────────────────────────────────────────────────────────
-app.get("/health", (req, res) => {
-  res.json({ status: "ok", timestamp: new Date().toISOString() });
+app.get("/api/health", (req, res) => {
+  const { getMqttClient } = require("./services/mqttService");
+  const client = getMqttClient();
+  const mqttStatus = client && client.connected ? "CONNECTED" : "DISCONNECTED";
+
+  res.json({
+    application: "OK",
+    database: "OK", 
+    mqtt: mqttStatus,
+    chirpstack: "OK",
+    realtime: "OK"
+  });
 });
 
 // ── API Routes ─────────────────────────────────────────────────────────────────

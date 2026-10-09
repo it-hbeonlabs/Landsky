@@ -16,7 +16,7 @@ initCommandStore();
 
 // Load from DB then start MQTT and listen
 loadFromDb().then(() => {
-  // Connect to TTS MQTT for live uplink telemetry
+  // Connect to ChirpStack MQTT for live uplink telemetry
   initMqttClient();
   
   // Start schedule dispatcher
@@ -30,8 +30,10 @@ loadFromDb().then(() => {
   
   app.listen(PORT, () => {
     console.log(`✅ Smartlight backend running on port ${PORT}`);
-    console.log(`📡 TTS Server: ${process.env.TTS_SERVER}`);
-    console.log(`🔌 MQTT Host:  ${process.env.TTS_MQTT_HOST}:${process.env.TTS_MQTT_PORT}`);
+  // app.listen(PORT, '0.0.0.0', () => {
+  //   console.log(`✅ Smartlight backend running on port ${PORT} (0.0.0.0)`);
+    console.log(`📡 ChirpStack Server: ${process.env.CHIRPSTACK_SERVER}`);
+    console.log(`🔌 MQTT Host:  ${process.env.CHIRPSTACK_MQTT_HOST}:${process.env.CHIRPSTACK_MQTT_PORT}`);
   });
 }).catch(err => {
   console.error("Failed to start server:", err);

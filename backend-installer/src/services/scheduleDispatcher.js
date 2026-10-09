@@ -1,6 +1,6 @@
 const cron = require("node-cron");
 const pool = require("../config/db");
-const { sendDownlink } = require("./ttsApiService");
+const { sendDownlink } = require("./chirpstackApiService");
 
 const POWER_ON_HEX = "64"; // Default 100%
 const POWER_OFF_HEX = "00";

@@ -1,6 +1,6 @@
 /**
  * Gateway Routes (DB-backed) — Full CRUD for gateways table.
- * Replaces direct TTS gateway fetching.
+ * Replaces direct ChirpStack gateway fetching.
  */
 
 const express = require("express");
