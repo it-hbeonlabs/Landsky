@@ -24,11 +24,13 @@ function App() {
   const currentPage     = useAppStore((s) => s.currentPage);
   const fetchDevices    = useAppStore((s) => s.fetchDevices);
   const fetchGateways   = useAppStore((s) => s.fetchGateways);
+  const fetchCurrentUser = useAppStore((s) => s.fetchCurrentUser);
   
   const [authMode, setAuthMode] = useState<'login' | 'register'>('login');
 
   useEffect(() => {
     if (isAuthenticated) {
+      fetchCurrentUser();
       fetchDevices();
       fetchGateways();
 
@@ -63,7 +65,7 @@ function App() {
         clearInterval(interval);
       };
     }
-  }, [isAuthenticated, fetchDevices, fetchGateways]);
+  }, [isAuthenticated, fetchDevices, fetchGateways, fetchCurrentUser]);
 
   useEffect(() => {
     // Initial page load path mapping

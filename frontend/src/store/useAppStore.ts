@@ -21,11 +21,14 @@ export interface AppState {
 
   isAuthenticated: boolean;
   username: string;
+  name: string;
+  email: string;
   role: string;
   token: string | null;
   refreshToken: string | null;
   login: (user: string, pass: string) => Promise<boolean>;
   register: (userData: any) => Promise<boolean>;
+  fetchCurrentUser: () => Promise<void>;
   logout: () => void;
 
   devices: Device[];
@@ -89,6 +92,9 @@ export const useAppStore = create<AppState>()(
         telemetryHistory: s.telemetryHistory,
         isAuthenticated:  s.isAuthenticated,
         username:         s.username,
+        name:             s.name,
+        email:            s.email,
+        role:             s.role,
         token:            s.token,
         refreshToken:     s.refreshToken,
       }),

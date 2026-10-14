@@ -48,8 +48,28 @@ function InfoRow({ label, value }: { label: string; value: string }) {
 }
 
 export function Settings() {
-  const { isDarkMode, toggleTheme, username, logout } = useAppStore();
+  const { isDarkMode, toggleTheme, username, name, email, role, logout } = useAppStore();
   const [notifications, setNotifications] = useState(true);
+
+  const displayName = name || username || 'Admin';
+
+  const formatRole = (r: string) => {
+    if (!r) return 'User';
+    const roleLower = r.toLowerCase().trim();
+    if (roleLower === 'superadmin') return 'SuperAdmin';
+    if (roleLower === 'installer') return 'Installer';
+    if (roleLower === 'user') return 'User';
+    return r.charAt(0).toUpperCase() + r.slice(1);
+  };
+
+  const getInitials = (str: string) => {
+    if (!str) return 'AD';
+    const parts = str.trim().split(/\s+/).filter(Boolean);
+    if (parts.length >= 2) {
+      return (parts[0][0] + parts[parts.length - 1][0]).toUpperCase();
+    }
+    return str.slice(0, 2).toUpperCase();
+  };
 
   // Add dummy variables for devops script
   const [addLightOpen, setAddLightOpen] = useState(false);
@@ -65,9 +85,15 @@ export function Settings() {
 
   // Profile update state
   const [newUsername, setNewUsername] = useState('');
-  const [newEmail, setNewEmail] = useState(username || '');
+  const [newEmail, setNewEmail] = useState(email || (username?.includes('@') ? username : ''));
   const [profileStatus, setProfileStatus] = useState<{type: 'error' | 'success', msg: string} | null>(null);
   const [isUpdatingProfile, setIsUpdatingProfile] = useState(false);
+
+  React.useEffect(() => {
+    if (email) {
+      setNewEmail(email);
+    }
+  }, [email]);
 
   const handleChangePassword = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -129,7 +155,8 @@ export function Settings() {
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || 'Failed to update profile');
       
-      setProfileStatus({ type: 'success', msg: 'Profile updated successfully! (Note: You may need to log out and log back in to see all changes)' });
+      await useAppStore.getState().fetchCurrentUser();
+      setProfileStatus({ type: 'success', msg: 'Profile updated successfully!' });
     } catch (err: any) {
       setProfileStatus({ type: 'error', msg: err.message });
     } finally {
@@ -198,19 +225,19 @@ export function Settings() {
       <SectionCard title="Account" icon={<User className="w-5 h-5" />}>
         <div className="flex items-center gap-4 p-4 bg-black/5 dark:bg-white/5 rounded-xl border border-[var(--panel-border)] mb-4">
           <div className="w-12 h-12 rounded-full bg-primary/20 border-2 border-primary flex items-center justify-center font-bold text-primary text-lg">
-            {username?.slice(0, 2).toUpperCase() || 'AD'}
+            {getInitials(displayName)}
           </div>
           <div>
-            <div className="font-bold">{username || 'admin123'}</div>
-            <div className="text-xs text-[var(--text-secondary)]">System Administrator</div>
+            <div className="font-bold">{displayName}</div>
+            <div className="text-xs text-[var(--text-secondary)]">{email || (username?.includes('@') ? username : '')}</div>
           </div>
           <span className="ml-auto px-2 py-1 text-xs font-bold bg-primary/10 text-primary border border-primary/30 rounded-full flex items-center gap-1">
-            <Shield className="w-3 h-3" /> Admin
+            <Shield className="w-3 h-3" /> {formatRole(role)}
           </span>
         </div>
         <div className="space-y-1 text-sm">
-          <InfoRow label="Role"          value="System Administrator" />
-          <InfoRow label="Access Level"  value="Full Access" />
+          <InfoRow label="Role"          value={formatRole(role)} />
+          <InfoRow label="Access Level"  value={role === 'superadmin' ? 'Full Access' : role === 'installer' ? 'Installer Access' : 'User Access'} />
           <InfoRow label="Session"       value="Active" />
         </div>
         <div className="flex gap-3 mt-4">

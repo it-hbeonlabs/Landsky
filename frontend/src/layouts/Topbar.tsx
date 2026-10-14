@@ -5,21 +5,32 @@ import { useAppStore } from '../store/useAppStore';
 
 export function Topbar() {
   const { isDarkMode, toggleTheme } = useTheme();
-  const { toggleSidebar, username, role, activeFaultCount, fetchActiveFaultCount, setCurrentPage } = useAppStore();
+  const { toggleSidebar, name, username, role, activeFaultCount, fetchActiveFaultCount, setCurrentPage } = useAppStore();
 
   useEffect(() => {
     fetchActiveFaultCount();
   }, [fetchActiveFaultCount]);
 
-  const initials = username
-    ? username.slice(0, 2).toUpperCase()
-    : 'AD';
+  const displayName = name || username || 'Admin';
+
+  const getInitials = (str: string) => {
+    if (!str) return 'AD';
+    const parts = str.trim().split(/\s+/).filter(Boolean);
+    if (parts.length >= 2) {
+      return (parts[0][0] + parts[parts.length - 1][0]).toUpperCase();
+    }
+    return str.slice(0, 2).toUpperCase();
+  };
+
+  const initials = getInitials(displayName);
 
   const formatRole = (r: string) => {
     if (!r) return 'User';
-    if (r === 'superadmin') return 'System Admin';
-    if (r === 'installer') return 'Installer';
-    return 'Client User';
+    const roleLower = r.toLowerCase().trim();
+    if (roleLower === 'superadmin') return 'SuperAdmin';
+    if (roleLower === 'installer') return 'Installer';
+    if (roleLower === 'user') return 'User';
+    return r.charAt(0).toUpperCase() + r.slice(1);
   };
 
   return (
@@ -59,7 +70,7 @@ export function Topbar() {
         {/* User */}
         <div className="flex items-center gap-2 border-l border-[var(--panel-border)] pl-3 md:pl-4">
           <div className="text-right hidden md:block">
-            <div className="text-sm font-bold">{username || 'Admin'}</div>
+            <div className="text-sm font-bold">{displayName}</div>
             <div className="text-xs text-[var(--text-secondary)]">{formatRole(role)}</div>
           </div>
           <div className="w-8 h-8 md:w-10 md:h-10 rounded-full bg-primary/20 border border-primary flex items-center justify-center font-bold text-primary text-sm shrink-0">
