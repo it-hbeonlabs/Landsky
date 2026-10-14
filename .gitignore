@@ -4,14 +4,14 @@ dist
 dist-ssr
 *.local
 
-# Environment files
-frontend/.env.production
-frontend/src.backup-*/
-.env
-.env.local
-.env.production
-backend/.env
-frontend/.env
+# # Environment files
+# frontend/.env.production
+# frontend/src.backup-*/
+# .env
+# .env.local
+# .env.production
+# backend/.env
+# frontend/.env
 
 
 # PM2 and IDE
