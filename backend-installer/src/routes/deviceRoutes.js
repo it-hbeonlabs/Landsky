@@ -21,6 +21,7 @@ router.get("/", authenticate, async (req, res) => {
       SELECT l.*,
              g.name AS gateway_name,
              g.eui AS gateway_eui,
+             g.connection_status AS gateway_connection_status,
              ls.brightness_percent,
              ls.led_mode,
              ls.relay_state,
@@ -52,31 +53,45 @@ router.get("/", authenticate, async (req, res) => {
 
     // Transform DB row format to the frontend-friendly format
     // (same shape the old ChirpStack-based route returned)
-    const formatted = rows.map((row) => ({
-      id: row.name || `light-${row.id}`,
-      name: row.name || `Light ${row.id}`,
-      description: "",
-      devEui: row.serial_number || "",
-      joinEui: "",
-      address: "",
-      lat: parseFloat(row.latitude) || 0,
-      lng: parseFloat(row.longitude) || 0,
-      chirpstackDeviceId: row.name || `light-${row.id}`,
-      ttsDeviceId: row.name || `light-${row.id}`,
-      createdAt: row.created_at || "",
-      updatedAt: row.updated_at || "",
-      // Extra DB fields
-      dbId: row.id,
-      serialNumber: row.serial_number,
-      poleNumber: row.pole_number,
-      connectionStatus: row.connection_status,
-      faultStatus: row.fault_status,
-      lastSeenTime: row.last_seen_time,
-      totalPowerSavedKwh: parseFloat(row.total_power_saved_kwh) || 0,
-      gatewayId: row.gateway_id,
-      gatewayEui: row.gateway_eui,
-      gatewayName: row.gateway_name,
-    }));
+    const formatted = rows.map((row) => {
+      // If the light is assigned to a gateway, check if that gateway is online
+      const isGatewayOnline = row.gateway_id ? Boolean(
+        row.gateway_connection_status === 1 ||
+        row.gateway_connection_status === true ||
+        row.gateway_connection_status === 'on' ||
+        row.gateway_connection_status === 'ON' ||
+        row.gateway_connection_status === 'online' ||
+        row.gateway_connection_status === 'Online'
+      ) : true;
+
+      const effectiveConnectionStatus = !isGatewayOnline ? 'off' : (row.connection_status || 'off');
+
+      return {
+        id: row.name || `light-${row.id}`,
+        name: row.name || `Light ${row.id}`,
+        description: "",
+        devEui: row.serial_number || "",
+        joinEui: "",
+        address: "",
+        lat: parseFloat(row.latitude) || 0,
+        lng: parseFloat(row.longitude) || 0,
+        chirpstackDeviceId: row.name || `light-${row.id}`,
+        ttsDeviceId: row.name || `light-${row.id}`,
+        createdAt: row.created_at || "",
+        updatedAt: row.updated_at || "",
+        // Extra DB fields
+        dbId: row.id,
+        serialNumber: row.serial_number,
+        poleNumber: row.pole_number,
+        connectionStatus: effectiveConnectionStatus,
+        faultStatus: row.fault_status,
+        lastSeenTime: row.last_seen_time,
+        totalPowerSavedKwh: parseFloat(row.total_power_saved_kwh) || 0,
+        gatewayId: row.gateway_id,
+        gatewayEui: row.gateway_eui,
+        gatewayName: row.gateway_name,
+      };
+    });
 
     res.json(formatted);
   } catch (err) {
@@ -95,6 +110,7 @@ router.get("/:deviceId", async (req, res) => {
       SELECT l.*,
              g.name AS gateway_name,
              g.eui AS gateway_eui,
+             g.connection_status AS gateway_connection_status,
              ls.brightness_percent,
              ls.led_mode,
              ls.relay_state,
@@ -110,6 +126,17 @@ router.get("/:deviceId", async (req, res) => {
     }
 
     const row = rows[0];
+    const isGatewayOnline = row.gateway_id ? Boolean(
+      row.gateway_connection_status === 1 ||
+      row.gateway_connection_status === true ||
+      row.gateway_connection_status === 'on' ||
+      row.gateway_connection_status === 'ON' ||
+      row.gateway_connection_status === 'online' ||
+      row.gateway_connection_status === 'Online'
+    ) : true;
+
+    const effectiveConnectionStatus = !isGatewayOnline ? 'off' : (row.connection_status || 'off');
+
     res.json({
       id: row.name || `light-${row.id}`,
       name: row.name || `Light ${row.id}`,
@@ -121,7 +148,7 @@ router.get("/:deviceId", async (req, res) => {
       dbId: row.id,
       serialNumber: row.serial_number,
       poleNumber: row.pole_number,
-      connectionStatus: row.connection_status,
+      connectionStatus: effectiveConnectionStatus,
       faultStatus: row.fault_status,
       lastSeenTime: row.last_seen_time,
       totalPowerSavedKwh: parseFloat(row.total_power_saved_kwh) || 0,

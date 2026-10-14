@@ -32,13 +32,36 @@ function App() {
       fetchDevices();
       fetchGateways();
 
-      // Re-fetch every 60s so offline status from the backend sweep is reflected
+      // Real-time updates via Server-Sent Events (SSE)
+      const serverIp = import.meta.env.VITE_SERVER_IP || (typeof window !== 'undefined' ? `${window.location.protocol}//${window.location.hostname}:5001` : 'http://localhost:5001');
+      let es: EventSource | null = null;
+      try {
+        es = new EventSource(`${serverIp}/api/events`);
+        es.onmessage = (event) => {
+          try {
+            const data = JSON.parse(event.data);
+            if (data.type === 'LIGHT_STATUS_CHANGED' || data.type === 'DEVICE_UPDATE') {
+              fetchDevices();
+            } else if (data.type === 'GATEWAY_STATUS_CHANGED') {
+              fetchGateways();
+              fetchDevices();
+            }
+          } catch (_) {}
+        };
+      } catch (err) {
+        console.warn('SSE connection failed, falling back to polling:', err);
+      }
+
+      // Fast sync polling (every 3s) so any backend/app changes reflect immediately
       const interval = setInterval(() => {
         fetchDevices();
         fetchGateways();
-      }, 60_000);
+      }, 3000);
 
-      return () => clearInterval(interval);
+      return () => {
+        if (es) es.close();
+        clearInterval(interval);
+      };
     }
   }, [isAuthenticated, fetchDevices, fetchGateways]);
 

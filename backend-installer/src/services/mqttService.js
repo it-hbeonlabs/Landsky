@@ -12,6 +12,7 @@
 
 const mqtt = require("mqtt");
 const { updateTelemetry, getTelemetry } = require("./telemetryStore");
+const { broadcastEvent } = require("./eventService");
 const { getTargetCommand, clearTargetCommand, incrementRetry } = require("./commandStore");
 const pool = require("../config/db");
 
@@ -65,47 +66,91 @@ function initMqttClient() {
       }
     });
 
-    // Subscribe to Gateway diagnostic topics since API polling is disabled
-    const gwTopics = ["+/gateway/+/state/conn", "+/gateway/+/event/stats"];
+    // Subscribe to Gateway diagnostic topics
+    const gwTopics = ["+/gateway/#", "gateway/#", "+/gateway/+/state/conn", "+/gateway/+/event/stats", "+/gateway/+/event/up"];
     client.subscribe(gwTopics, { qos: 0 }, (err) => {
       if (err) {
         console.error("❌ MQTT subscribe error (gateways):", err.message);
       } else {
-        console.log(`📡 Subscribed to: ${gwTopics.join(", ")}`);
+        console.log(`📡 Subscribed to gateway topics: ${gwTopics.join(", ")}`);
       }
     });
   });
+
+/**
+ * Parse gateway connection state from MQTT payload (handles JSON and Protobuf)
+ */
+function isGatewayConnOnline(buf) {
+  if (!buf || buf.length === 0) return false;
+  try {
+    const json = JSON.parse(buf.toString("utf8"));
+    const s = String(json.state || json.connState || "").toUpperCase();
+    if (s === "ONLINE" || s === "CONNECTED") return true;
+    if (s === "OFFLINE" || s === "DISCONNECTED") return false;
+  } catch (_) {}
+
+  const str = buf.toString("utf8");
+  if (str.includes("OFFLINE") || str.includes("DISCONNECTED")) return false;
+  if (str.includes("ONLINE") || str.includes("CONNECTED")) return true;
+
+  // In Protobuf binary: Field 2 is Varint tag 0x10.
+  // 0x10 0x01 = ONLINE (1)
+  // 0x10 0x00 = OFFLINE (0)
+  for (let i = 0; i < buf.length - 1; i++) {
+    if (buf[i] === 0x10) {
+      if (buf[i + 1] === 0x01) return true;
+      if (buf[i + 1] === 0x00) return false;
+    }
+  }
+  // Protobuf 3 omits default 0 (OFFLINE)
+  return false;
+}
 
   client.on("message", async (topic, message) => {
     try {
       // ── Handle Gateway Topics ───────────────────────────────────────────────
       if (topic.includes("/gateway/")) {
         const parts = topic.split("/");
-        // Format is typically: region/gateway/GATEWAY_ID/event/...
-        const gwId = parts[2]; 
+        const gwIdx = parts.indexOf("gateway");
+        const gwId = gwIdx !== -1 && parts[gwIdx + 1] ? parts[gwIdx + 1] : parts[2];
         
         if (gwId) {
           try {
-             let isConnected = true;
-             if (topic.endsWith("/state/conn")) {
-               try {
-                 const gwPayload = JSON.parse(message.toString());
-                 if (gwPayload.state === "DISCONNECTED") {
-                   isConnected = false;
-                 }
-               } catch (e) {
-                 // Fallback if binary Protobuf payload
-                 if (message.toString().includes("DISCONNECTED")) {
-                   isConnected = false;
-                 }
-               }
-             }
-             await pool.query(
-               "UPDATE gateways SET connection_status = ?, last_seen = CURRENT_TIMESTAMP WHERE eui = ?",
-               [isConnected, gwId]
-             );
+            if (topic.endsWith("/state/conn")) {
+              const isConnected = isGatewayConnOnline(message);
+              if (isConnected) {
+                await pool.query(
+                  "UPDATE gateways SET connection_status = 1, last_seen = CURRENT_TIMESTAMP WHERE LOWER(eui) = LOWER(?)",
+                  [gwId]
+                );
+              } else {
+                await pool.query(
+                  "UPDATE gateways SET connection_status = 0 WHERE LOWER(eui) = LOWER(?)",
+                  [gwId]
+                );
+                await pool.query(
+                  "UPDATE lights SET connection_status = 'off' WHERE gateway_id = (SELECT id FROM gateways WHERE LOWER(eui) = LOWER(?) LIMIT 1)",
+                  [gwId]
+                );
+              }
+              broadcastEvent({
+                type: "GATEWAY_STATUS_CHANGED",
+                eui: gwId,
+                status: isConnected ? 1 : 0
+              });
+            } else if (topic.endsWith("/event/stats") || topic.endsWith("/event/up")) {
+              await pool.query(
+                "UPDATE gateways SET connection_status = 1, last_seen = CURRENT_TIMESTAMP WHERE LOWER(eui) = LOWER(?)",
+                [gwId]
+              );
+              broadcastEvent({
+                type: "GATEWAY_STATUS_CHANGED",
+                eui: gwId,
+                status: 1
+              });
+            }
           } catch (err) {
-             console.error(`❌ DB error updating gateway ${gwId}:`, err.message);
+            console.error(`❌ DB error updating gateway ${gwId}:`, err.message);
           }
         }
         return; // Skip device telemetry processing for gateway events
@@ -119,6 +164,20 @@ function initMqttClient() {
 
       if (deviceId !== "unknown" && devEui && appId) {
         deviceDevEuiMap.set(deviceId, { devEui, appId });
+      }
+
+      // If this uplink routed through gateways, mark them active
+      if (Array.isArray(payload.rxInfo)) {
+        for (const rx of payload.rxInfo) {
+          if (rx.gatewayId) {
+            try {
+              await pool.query(
+                "UPDATE gateways SET connection_status = 1, last_seen = CURRENT_TIMESTAMP WHERE LOWER(eui) = LOWER(?)",
+                [rx.gatewayId]
+              );
+            } catch (_) {}
+          }
+        }
       }
 
       let telemetryData = {};
@@ -174,8 +233,17 @@ function initMqttClient() {
                   const expected = logRows[0].dim_value;
                   if (Math.abs(newBrightness - expected) <= 2) {
                     // Toggling ON or OFF: update the store to trigger the UI change, keeping existing fields
-                    const merged = { ...currentTelemetry, brightness_percent: newBrightness };
+                    const relayState = newBrightness > 0 ? 'closed' : 'open';
+                    const merged = { ...currentTelemetry, brightness_percent: newBrightness, relay_state: relayState };
                     updateTelemetry(deviceId, merged);
+                    broadcastEvent({
+                      type: "LIGHT_STATUS_CHANGED",
+                      deviceId,
+                      brightness_percent: newBrightness,
+                      relay_state: relayState,
+                      timestamp: Date.now(),
+                    });
+                    pool.query("UPDATE light_status SET brightness_percent = ?, relay_state = ? WHERE light_id = ?", [newBrightness, relayState, lRows[0].id]).catch(() => {});
                     console.log(`⚡ Ack payload toggled power for ${deviceId} (matched log ${expected}% -> ${newBrightness}%). UI updated.`);
                   } else {
                     console.log(`⚡ Ack payload for ${deviceId} (${newBrightness}%) ignored for UI, expected log (${expected}%).`);
@@ -366,6 +434,15 @@ async function persistTelemetryToDb(deviceId, data) {
       data.relay_state ?? null,
       newTotalSavedKwh
     ]);
+    updateTelemetry(deviceId, { ...data, total_power_saved_kwh: newTotalSavedKwh });
+    broadcastEvent({
+      type: "LIGHT_STATUS_CHANGED",
+      deviceId,
+      lightId,
+      brightness_percent: data.brightness_percent,
+      relay_state: data.relay_state,
+      timestamp: Date.now(),
+    });
   } catch (err) {
     console.error(`❌ DB error UPSERTING light_status for ${deviceId}:`, err.message);
   }
@@ -383,6 +460,7 @@ async function persistTelemetryToDb(deviceId, data) {
           updated_at        = CURRENT_TIMESTAMP
       WHERE id = ?
     `, [dbFaultStatus, lightId]);
+
     console.log(`✅ Marked ${deviceId} as ONLINE in DB.`);
   } catch (err) {
     console.error(`❌ DB error UPDATING lights table for ${deviceId}:`, err.message);

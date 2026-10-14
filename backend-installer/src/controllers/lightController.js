@@ -12,6 +12,7 @@ const getAllLights = async (req, res) => {
     const [rows] = await pool.query(`
       SELECT l.*,
              g.name AS gateway_name,
+             g.connection_status AS gateway_connection_status,
              ls.brightness_percent,
              ls.fault_status    AS status_fault,
              ls.input_current_mA,
@@ -35,7 +36,23 @@ const getAllLights = async (req, res) => {
       ORDER BY l.id
     `);
 
-    res.json(rows);
+    const formatted = rows.map((row) => {
+      const isGatewayOnline = row.gateway_id ? Boolean(
+        row.gateway_connection_status === 1 ||
+        row.gateway_connection_status === true ||
+        row.gateway_connection_status === 'on' ||
+        row.gateway_connection_status === 'ON' ||
+        row.gateway_connection_status === 'online' ||
+        row.gateway_connection_status === 'Online'
+      ) : true;
+
+      return {
+        ...row,
+        connection_status: !isGatewayOnline ? 'off' : (row.connection_status || 'off'),
+      };
+    });
+
+    res.json(formatted);
   } catch (err) {
     console.error("❌ getAllLights error:", err.message);
     res.status(500).json({ error: "Failed to fetch lights" });
@@ -49,6 +66,7 @@ const getLightById = async (req, res) => {
     const [rows] = await pool.query(`
       SELECT l.*,
              g.name AS gateway_name,
+             g.connection_status AS gateway_connection_status,
              ls.brightness_percent,
              ls.fault_status    AS status_fault,
              ls.input_current_mA,
@@ -76,7 +94,20 @@ const getLightById = async (req, res) => {
       return res.status(404).json({ error: "Light not found" });
     }
 
-    res.json(rows[0]);
+    const row = rows[0];
+    const isGatewayOnline = row.gateway_id ? Boolean(
+      row.gateway_connection_status === 1 ||
+      row.gateway_connection_status === true ||
+      row.gateway_connection_status === 'on' ||
+      row.gateway_connection_status === 'ON' ||
+      row.gateway_connection_status === 'online' ||
+      row.gateway_connection_status === 'Online'
+    ) : true;
+
+    res.json({
+      ...row,
+      connection_status: !isGatewayOnline ? 'off' : (row.connection_status || 'off'),
+    });
   } catch (err) {
     console.error("❌ getLightById error:", err.message);
     res.status(500).json({ error: "Failed to fetch light" });

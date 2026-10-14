@@ -14,6 +14,8 @@ const { sendDownlink } = require("../services/chirpstackApiService");
 const { setTargetCommand } = require("../services/commandStore");
 const pool = require("../config/db");
 const { authenticate } = require("../middleware/auth");
+const { updateTelemetry, getTelemetry } = require("../services/telemetryStore");
+const { broadcastEvent } = require("../services/eventService");
 
 // ── Payload Encoders ───────────────────────────────────────────────────────────
 // ChirpStack downlink payload is a SINGLE BYTE: the brightness value (0–100 decimal).
@@ -37,10 +39,10 @@ const WHITE_LIGHT_HEX = "70"; // white CCT colour
  */
 async function logAction(deviceId, action, dimValue, color = null) {
   try {
-    // Look up the light's DB id by name
+    // Look up the light's DB id by name or ID
     const [rows] = await pool.query(
-      "SELECT id FROM lights WHERE name = ?",
-      [deviceId]
+      "SELECT id FROM lights WHERE name = ? OR id = ? OR REPLACE(name, '-', '') = ? LIMIT 1",
+      [deviceId, deviceId, deviceId.replace(/-/g, "")]
     );
 
     if (rows.length === 0) return; // device not in DB
@@ -116,10 +118,134 @@ router.post("/control", async (req, res) => {
       return res.status(400).json({ error: `Unknown method: ${method}` });
   }
 
+  // Look up light in DB to determine lightId and online status
+  let lightId = null;
+  let lightName = device_id;
+  let isLightOnline = false;
+
+  try {
+    const [rows] = await pool.query(
+      `SELECT l.id, l.name, l.connection_status, l.gateway_id,
+              g.connection_status AS gateway_connection_status
+       FROM lights l
+       LEFT JOIN gateways g ON l.gateway_id = g.id
+       WHERE l.name = ? OR l.id = ? OR REPLACE(l.name, '-', '') = ? LIMIT 1`,
+      [device_id, device_id, device_id.replace(/-/g, "")]
+    );
+    if (rows.length > 0) {
+      lightId = rows[0].id;
+      lightName = rows[0].name || device_id;
+      const isGatewayOnline = rows[0].gateway_id ? Boolean(
+        rows[0].gateway_connection_status === 1 ||
+        rows[0].gateway_connection_status === true ||
+        rows[0].gateway_connection_status === 'on' ||
+        rows[0].gateway_connection_status === 'ON' ||
+        rows[0].gateway_connection_status === 'online' ||
+        rows[0].gateway_connection_status === 'Online'
+      ) : true;
+      isLightOnline = isGatewayOnline && Boolean(
+        rows[0].connection_status === 'on' ||
+        rows[0].connection_status === 'ON' ||
+        rows[0].connection_status === 1 ||
+        rows[0].connection_status === true
+      );
+    }
+  } catch (lookupErr) {
+    console.error("DB lookup error for light:", lookupErr.message);
+  }
+
+  // Offline lights CANNOT turn ON or receive brightness!
+  if (!isLightOnline && dimValue !== null && dimValue > 0) {
+    console.log(`⚠️ Device ${device_id} is OFFLINE. Cannot turn ON (requested: ${dimValue}%).`);
+    if (lightId) {
+      try {
+        await pool.query(
+          "UPDATE light_status SET brightness_percent = 0, relay_state = 'open' WHERE light_id = ?",
+          [lightId]
+        );
+      } catch (_) {}
+    }
+    return res.json({
+      ok: true,
+      device_id,
+      method,
+      skipped: "device_offline",
+      brightness_percent: 0,
+      relay_state: "open",
+      message: "Device is offline. Cannot turn ON."
+    });
+  }
+
   try {
     // Send the downlink via ChirpStack API
     await sendDownlink(device_id, hexPayload, 1);
     console.log(`✅ Downlink sent: ${device_id} → 0x${hexPayload} (${parseInt(hexPayload, 16)}%)`);
+
+    // Immediately persist updated status to DB
+    if (lightId) {
+      try {
+        if (dimValue !== null) {
+          const relayState = dimValue > 0 ? "closed" : "open";
+          await pool.query(`
+            INSERT INTO light_status (light_id, brightness_percent, relay_state)
+            VALUES (?, ?, ?)
+            ON DUPLICATE KEY UPDATE
+              brightness_percent = ?,
+              relay_state = ?
+          `, [lightId, dimValue, relayState, dimValue, relayState]);
+
+          // Downlinks do NOT indicate connection_status = 'on'! Only uplink telemetry indicates connection.
+          await pool.query(`
+            UPDATE lights
+            SET updated_at = CURRENT_TIMESTAMP
+            WHERE id = ?
+          `, [lightId]);
+        }
+
+        if (colorValue !== null) {
+          const ledMode = colorValue === "warm" ? "yellow" : "white";
+          await pool.query(`
+            INSERT INTO light_status (light_id, led_mode)
+            VALUES (?, ?)
+            ON DUPLICATE KEY UPDATE
+              led_mode = ?
+          `, [lightId, ledMode, ledMode]);
+        }
+      } catch (dbErr) {
+        console.error("❌ Failed to update light_status in DB:", dbErr.message);
+      }
+    }
+
+    // Immediately update in-memory telemetryStore
+    const existingTel = getTelemetry(device_id) || {};
+    const newTel = {
+      ...existingTel,
+      ts: Date.now(),
+      device_id: lightName,
+    };
+    if (dimValue !== null) {
+      newTel.brightness_percent = dimValue;
+      newTel.relay_state = dimValue > 0 ? "closed" : "open";
+    }
+    if (colorValue !== null) {
+      newTel.led_mode = colorValue === "warm" ? "yellow" : "white";
+    }
+    updateTelemetry(device_id, newTel);
+    if (lightName && lightName !== device_id) {
+      updateTelemetry(lightName, newTel);
+    }
+
+    // Broadcast real-time event to all connected clients (SSE)
+    broadcastEvent({
+      type: "LIGHT_STATUS_CHANGED",
+      deviceId: device_id,
+      lightName,
+      lightId,
+      brightness_percent: dimValue,
+      relay_state: dimValue !== null ? (dimValue > 0 ? "closed" : "open") : undefined,
+      color: colorValue,
+      timestamp: Date.now(),
+    });
 
     // Log the action to the database (fire-and-forget)
     logAction(device_id, method, dimValue, colorValue);
@@ -145,6 +271,8 @@ router.post("/control", async (req, res) => {
       device_id,
       method,
       hex: hexPayload,
+      brightness_percent: dimValue,
+      relay_state: dimValue !== null ? (dimValue > 0 ? "closed" : "open") : undefined,
     });
   } catch (err) {
     console.error(`❌ Downlink error for ${device_id}:`, err.response?.data || err.message);

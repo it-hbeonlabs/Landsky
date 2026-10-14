@@ -53,6 +53,8 @@ export function Dashboard() {
   const [lastUpdated, setLastUpdated] = useState<Date | null>(null);
   const [telemetryError, setTelemetryError] = useState<string | null>(null);
 
+  const deviceIdsKey = devices.map(d => d.id).join(',');
+
   useEffect(() => {
     let active = true;
     const loadAllTelemetry = async () => {
@@ -64,14 +66,16 @@ export function Dashboard() {
           devices.map(async (dev) => {
             try {
               const data = await fetchTelemetry(dev.ttsDeviceId);
-              results[dev.id] = data;
+              if (data && Object.keys(data).length > 0) {
+                results[dev.id] = data;
+              }
             } catch (e) {
               console.warn(`Telemetry error for ${dev.id}:`, e);
             }
           })
         );
         if (active) {
-          setTelemetries(results);
+          setTelemetries(prev => ({ ...prev, ...results }));
           setLastUpdated(new Date());
           setTelemetryError(null);
         }
@@ -92,15 +96,24 @@ export function Dashboard() {
       active = false;
       clearInterval(interval);
     };
-  }, [devices]);
+  }, [deviceIdsKey]);
 
   const getDeviceTelemetryProps = (dev: any) => {
     const telemetry = telemetries[dev.id];
     const hasData = !!telemetry && Object.keys(telemetry).length > 0;
     const faultStatus = (telemetry as any)?.fault_status?.[0]?.value;
+
+    const assignedGateway = gateways.find(
+      (g) => String(g.id) === String(dev.gatewayId) || 
+             (g.name && dev.gatewayName && g.name.toLowerCase() === dev.gatewayName.toLowerCase()) || 
+             (dev.gatewayEui && g.eui && g.eui.toLowerCase() === dev.gatewayEui.toLowerCase())
+    );
+    const isGatewayOffline = assignedGateway ? (!assignedGateway.connectionStatus || assignedGateway.status === 'Offline') : false;
+
+    const isDeviceOffline = dev.connectionStatus === 'off' || isGatewayOffline;
+
     const status: 'online' | 'warning' | 'error' =
-      dev.connectionStatus === 'off' ? 'error'
-      : !hasData ? 'error'
+      isDeviceOffline ? 'error'
       : faultStatus && faultStatus !== '–' && faultStatus !== '0' && faultStatus.toLowerCase() !== 'normal' ? 'warning'
       : 'online';
 

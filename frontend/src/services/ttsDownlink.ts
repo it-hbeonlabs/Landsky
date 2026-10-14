@@ -1,4 +1,5 @@
 import { ENDPOINTS } from '../config/endpoints';
+import { useAppStore } from '../store/useAppStore';
 
 // ─── Hex Encoders for MS51 Driver Commands ────────────────────────────────────
 
@@ -51,38 +52,48 @@ export async function sendControlCommand(
       value: value ?? 0,
     };
 
-    // Send command twice with 3s gap
-    for (let i = 0; i < 2; i++) {
-      const res = await fetch(
-        `${ENDPOINTS.backend.base}/smartlight/control`,
-        {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-          },
-          body: JSON.stringify(payload),
-        }
-      );
-
-      if (!res.ok) {
-        const text = await res.text();
-        console.error('[Control] Backend error:', res.status, text);
-
-        return {
-          ok: false,
-          error: `HTTP ${res.status}: ${text}`,
-        };
+    // Send command immediately
+    const res = await fetch(
+      `${ENDPOINTS.backend.base}/smartlight/control`,
+      {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify(payload),
       }
+    );
 
-      console.log(
-        `[Control] Sent ${method} (${i + 1}/2) for ${deviceId} (topic: ${topic})`
-      );
+    if (!res.ok) {
+      const text = await res.text();
+      console.error('[Control] Backend error:', res.status, text);
 
-      // Wait 3s before the second send to prevent TTS collision
-      if (i === 0) {
-        await new Promise(resolve => setTimeout(resolve, 3000));
-      }
+      return {
+        ok: false,
+        error: `HTTP ${res.status}: ${text}`,
+      };
     }
+
+    console.log(`[Control] Sent ${method} for ${deviceId} (topic: ${topic})`);
+
+    // Immediately refresh Zustand device store so website updates ON/OFF instantly
+    try {
+      useAppStore.getState().fetchDevices();
+    } catch (_) {}
+
+    // Send secondary confirmation in background after 3s to guarantee physical LoRa delivery
+    setTimeout(async () => {
+      try {
+        await fetch(`${ENDPOINTS.backend.base}/smartlight/control`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(payload),
+        });
+        console.log(`[Control] Sent background confirmation ${method} (2/2) for ${deviceId}`);
+      } catch (e) {
+        console.warn('[Control] Background retry failed:', e);
+      }
+    }, 3000);
 
     return { ok: true };
   } catch (err) {
@@ -97,7 +108,7 @@ export async function sendControlCommand(
   }
 }
 
-// ─── Color Command Sender (4x with 500ms delay) ─────────────────────────────
+// ─── Color Command Sender (with background confirmation) ────────────────────
 
 export async function sendColorCommand(
   deviceId: string,
@@ -114,38 +125,44 @@ export async function sendColorCommand(
       value: 0,
     };
 
-    // Send command twice with 3s gap
-    for (let i = 0; i < 2; i++) {
-      const res = await fetch(
-        `${ENDPOINTS.backend.base}/smartlight/control`,
-        {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-          },
-          body: JSON.stringify(payload),
-        }
-      );
-
-      if (!res.ok) {
-        const text = await res.text();
-        console.error('[Control] Backend error:', res.status, text);
-
-        return {
-          ok: false,
-          error: `HTTP ${res.status}: ${text}`,
-        };
+    const res = await fetch(
+      `${ENDPOINTS.backend.base}/smartlight/control`,
+      {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify(payload),
       }
+    );
 
-      console.log(
-        `[Control] Sent ${method} (${i + 1}/2) for ${deviceId} (topic: ${topic})`
-      );
+    if (!res.ok) {
+      const text = await res.text();
+      console.error('[Control] Backend error:', res.status, text);
 
-      // Wait 3s before next send to prevent TTS collision
-      if (i === 0) {
-        await new Promise(resolve => setTimeout(resolve, 3000));
-      }
+      return {
+        ok: false,
+        error: `HTTP ${res.status}: ${text}`,
+      };
     }
+
+    console.log(`[Control] Sent ${method} for ${deviceId} (topic: ${topic})`);
+
+    try {
+      useAppStore.getState().fetchDevices();
+    } catch (_) {}
+
+    setTimeout(async () => {
+      try {
+        await fetch(`${ENDPOINTS.backend.base}/smartlight/control`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(payload),
+        });
+      } catch (e) {
+        console.warn('[Control] Background retry color failed:', e);
+      }
+    }, 3000);
 
     return { ok: true };
   } catch (err) {

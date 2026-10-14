@@ -38,6 +38,22 @@ app.get("/api/health", (req, res) => {
   });
 });
 
+// ── Real-time Events (SSE) ──────────────────────────────────────────────────
+const { addClient, removeClient } = require("./services/eventService");
+app.get("/api/events", (req, res) => {
+  res.writeHead(200, {
+    "Content-Type": "text/event-stream",
+    "Cache-Control": "no-cache, no-transform",
+    "Connection": "keep-alive",
+    "Access-Control-Allow-Origin": "*",
+  });
+  res.write(": connected\n\n");
+  addClient(res);
+  req.on("close", () => {
+    removeClient(res);
+  });
+});
+
 // ── API Routes ─────────────────────────────────────────────────────────────────
 
 // Auth & Users
@@ -56,7 +72,7 @@ app.use("/gateways", gatewayRoutesDb); // keep /gateways for frontend compatibil
 app.use("/api/gateways", gatewayRoutesDb);
 
 // Lights
-app.use("/api/lights", lightRoutes);~
+app.use("/api/lights", lightRoutes);
 
 // Schedules, Alerts, Action Logs, QR, Light Status
 app.use("/api/schedules", scheduleRoutes);

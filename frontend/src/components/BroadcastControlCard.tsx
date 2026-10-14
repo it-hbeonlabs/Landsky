@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { RefreshCw, CheckCircle, XCircle, Sun, Snowflake } from 'lucide-react';
 import { ttsCommands } from '../services/ttsDownlink';
+import { useAppStore } from '../store/useAppStore';
 
 interface EnrichedDevice {
   id: string;
@@ -74,9 +75,168 @@ export function BroadcastControlCard({ devices }: Props) {
         }
 
         if (i < activeDevices.length - 1) {
-          await delay(3000);
+          await delay(300);
         }
       }
+
+      try {
+        useAppStore.getState().fetchDevices();
+      } catch (_) {}
+
+      if (hasError) {
+        setStatus('error');
+        setErrorMsg(lastError);
+      } else {
+        setStatus('success');
+      }
+
+      setTimeout(() => {
+        setStatus('idle');
+        setProgressMsg('');
+      }, 3000);
+    } catch (err: any) {
+      setStatus('error');
+      setErrorMsg(err.message);
+
+      setTimeout(() => {
+        setStatus('idle');
+        setProgressMsg('');
+      }, 3000);
+    }
+  };
+
+  const handleTurnAllOn = async () => {
+    const activeDevices = devices.filter((d) => d.status !== 'error');
+
+    if (activeDevices.length === 0) {
+      setStatus('error');
+      setErrorMsg('No online lights found to turn on.');
+      setTimeout(() => setStatus('idle'), 3000);
+      return;
+    }
+
+    setStatus('sending');
+    setErrorMsg('');
+    setProgressMsg('');
+
+    try {
+      let hasError = false;
+      let lastError = '';
+      const targetBrightness = dimLevel > 0 ? dimLevel : 100;
+
+      const delay = (ms: number) =>
+        new Promise((resolve) => setTimeout(resolve, ms));
+
+      for (let i = 0; i < activeDevices.length; i++) {
+        const dev = activeDevices[i];
+
+        setProgressMsg(
+          `Turning ON... (${i + 1}/${activeDevices.length})`
+        );
+
+        try {
+          // 1. Turn ON with current target brightness level
+          const brightRes = targetBrightness === 100
+            ? await ttsCommands.powerOn(dev.ttsDeviceId)
+            : await ttsCommands.setDimming(dev.ttsDeviceId, targetBrightness);
+
+          if (brightRes && !brightRes.ok) {
+            hasError = true;
+            lastError = brightRes.error || 'Unknown error';
+          }
+
+          // 2. Turn ON with current selected light type (warm/white)
+          const colorRes = colorMode === 'warm'
+            ? await ttsCommands.setWarmLight(dev.ttsDeviceId)
+            : await ttsCommands.setWhiteLight(dev.ttsDeviceId);
+
+          if (colorRes && !colorRes.ok) {
+            hasError = true;
+            lastError = colorRes.error || 'Unknown error';
+          }
+        } catch (err: any) {
+          hasError = true;
+          lastError = err.message;
+        }
+
+        if (i < activeDevices.length - 1) {
+          await delay(300);
+        }
+      }
+
+      try {
+        useAppStore.getState().fetchDevices();
+      } catch (_) {}
+
+      if (hasError) {
+        setStatus('error');
+        setErrorMsg(lastError);
+      } else {
+        setStatus('success');
+      }
+
+      setTimeout(() => {
+        setStatus('idle');
+        setProgressMsg('');
+      }, 3000);
+    } catch (err: any) {
+      setStatus('error');
+      setErrorMsg(err.message);
+
+      setTimeout(() => {
+        setStatus('idle');
+        setProgressMsg('');
+      }, 3000);
+    }
+  };
+
+  const handleTurnAllOff = async () => {
+    const activeDevices = devices.filter((d) => d.status !== 'error');
+
+    if (activeDevices.length === 0) {
+      setStatus('error');
+      setErrorMsg('No online lights found to control.');
+      setTimeout(() => setStatus('idle'), 3000);
+      return;
+    }
+
+    setStatus('sending');
+    setErrorMsg('');
+    setProgressMsg('');
+
+    try {
+      let hasError = false;
+      let lastError = '';
+
+      const delay = (ms: number) =>
+        new Promise((resolve) => setTimeout(resolve, ms));
+
+      for (let i = 0; i < activeDevices.length; i++) {
+        const dev = activeDevices[i];
+
+        setProgressMsg(
+          `Turning OFF... (${i + 1}/${activeDevices.length})`
+        );
+
+        try {
+          const res = await ttsCommands.powerOff(dev.ttsDeviceId);
+          if (res && !res.ok) {
+            hasError = true;
+            lastError = res.error || 'Unknown error';
+          }
+        } catch (err: any) {
+          hasError = true;
+          lastError = err.message;
+        }
+
+        if (i < activeDevices.length - 1) {
+          await delay(300);
+        }
+      }
+
+      try {
+        useAppStore.getState().fetchDevices();
+      } catch (_) {}
 
       if (hasError) {
         setStatus('error');
@@ -143,9 +303,13 @@ export function BroadcastControlCard({ devices }: Props) {
         }
 
         if (i < activeDevices.length - 1) {
-          await delay(3000);
+          await delay(300);
         }
       }
+
+      try {
+        useAppStore.getState().fetchDevices();
+      } catch (_) {}
 
       if (hasError) {
         setStatus('error');
@@ -261,7 +425,7 @@ export function BroadcastControlCard({ devices }: Props) {
           <div className="grid grid-cols-2 gap-3 border-t border-[var(--panel-border)] pt-4">
 
             <button
-              onClick={() => executeCommand('powerOn')}
+              onClick={handleTurnAllOn}
               disabled={disabled || activeDevicesCount === 0}
               className="py-3 rounded-lg bg-sky-50 dark:bg-primary/20 text-sky-700 dark:text-primary border border-sky-300 dark:border-primary/50 font-bold hover:bg-sky-100 dark:hover:bg-primary/30 disabled:opacity-40 transition-colors"
             >
@@ -269,7 +433,7 @@ export function BroadcastControlCard({ devices }: Props) {
             </button>
 
             <button
-              onClick={() => executeCommand('powerOff')}
+              onClick={handleTurnAllOff}
               disabled={disabled || activeDevicesCount === 0}
               className="py-3 rounded-lg bg-red-50 dark:bg-error/10 text-red-600 dark:text-error border border-red-300 dark:border-error/30 font-bold hover:bg-red-100 dark:hover:bg-error/20 disabled:opacity-40 transition-colors"
             >

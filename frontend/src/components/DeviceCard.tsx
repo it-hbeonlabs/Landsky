@@ -9,12 +9,26 @@ interface DeviceCardProps {
 }
 
 export function DeviceCard({ id, name, status, brightness, power, gatewayName, onClick }: DeviceCardProps) {
-  const statusColors = {
-    online: 'var(--accent-primary)',
-    warning: 'var(--accent-warning)',
-    error: 'var(--accent-error)',
-  };
-  const color = statusColors[status as keyof typeof statusColors];
+  const isOffline = status === 'error';
+  const isLightOn = brightness > 0;
+
+  // Status dot color:
+  // - Online & Light ON  -> Sky Blue
+  // - Online & Light OFF -> Gray
+  // - Offline            -> Red
+  const dotColor = isOffline
+    ? 'var(--accent-error)'
+    : !isLightOn
+    ? '#9ca3af'
+    : status === 'warning'
+    ? 'var(--accent-warning)'
+    : 'var(--accent-primary)';
+
+  const color = isOffline
+    ? 'var(--accent-error)'
+    : status === 'warning'
+    ? 'var(--accent-warning)'
+    : 'var(--accent-primary)';
 
   return (
     <div 
@@ -22,7 +36,7 @@ export function DeviceCard({ id, name, status, brightness, power, gatewayName, o
       className={`glass-panel rounded-xl p-5 border glowing-border group relative overflow-hidden ${onClick ? 'cursor-pointer hover:scale-[1.02] transition-transform' : ''}`}
     >
       {/* Glow background */}
-      <div className="absolute -inset-10 opacity-0 group-hover:opacity-20 transition-opacity duration-500 blur-2xl" style={{ backgroundColor: color }} />
+      <div className="absolute -inset-10 opacity-0 group-hover:opacity-20 transition-opacity duration-500 blur-2xl" style={{ backgroundColor: dotColor }} />
       
       <div className="flex justify-between items-start mb-4 relative z-10">
         <div>
@@ -35,8 +49,8 @@ export function DeviceCard({ id, name, status, brightness, power, gatewayName, o
           )}
         </div>
         <div className="relative flex h-3 w-3">
-          {status === 'online' && <span className="animate-ping absolute inline-flex h-full w-full rounded-full opacity-75" style={{ backgroundColor: color }}></span>}
-          <span className="relative inline-flex rounded-full h-3 w-3 shadow-[0_0_8px_currentColor]" style={{ backgroundColor: color, color }}></span>
+          {status === 'online' && isLightOn && <span className="animate-ping absolute inline-flex h-full w-full rounded-full opacity-75" style={{ backgroundColor: dotColor }}></span>}
+          <span className="relative inline-flex rounded-full h-3 w-3 shadow-[0_0_8px_currentColor]" style={{ backgroundColor: dotColor, color: dotColor }}></span>
         </div>
       </div>
       

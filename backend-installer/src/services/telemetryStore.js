@@ -39,7 +39,8 @@ async function loadFromDb() {
              ls.output_current_mA,
              ls.output_voltage_V,
              ls.power_factor,
-             ls.relay_state
+             ls.relay_state,
+             ls.total_power_saved_kwh
       FROM light_status ls
       JOIN lights l ON l.id = ls.light_id
     `);
@@ -47,8 +48,8 @@ async function loadFromDb() {
     for (const row of rows) {
       if (!row.device_id) continue;
 
-      const key = row.device_id.replace(/-/g, "");
-      store[key] = {
+      const cleanKey = row.device_id.replace(/-/g, "");
+      const entry = {
         brightness_percent: row.brightness_percent,
         output_current_mA: row.output_current_mA,
         output_voltage_V: row.output_voltage_V,
@@ -64,9 +65,14 @@ async function loadFromDb() {
         fault_status: row.fault_status,
         led_mode: row.led_mode,
         relay_state: row.relay_state,
+        total_power_saved_kwh: row.total_power_saved_kwh ? parseFloat(row.total_power_saved_kwh) : 0,
         ts: Date.now(),
         device_id: row.device_id,
       };
+      store[cleanKey] = entry;
+      if (row.device_id !== cleanKey) {
+        store[row.device_id] = entry;
+      }
     }
 
     console.log(`📦 Loaded ${rows.length} device(s) from light_status into memory`);
@@ -81,13 +87,16 @@ async function loadFromDb() {
  * @param {object} data - parsed telemetry payload
  */
 function updateTelemetry(deviceId, data) {
-  // Normalize device ID: remove hyphens for consistency
-  const key = deviceId.replace(/-/g, "");
-  store[key] = {
+  const cleanKey = deviceId.replace(/-/g, "");
+  const entry = {
     ...data,
     ts: Date.now(),
     device_id: deviceId,
   };
+  store[cleanKey] = entry;
+  if (deviceId !== cleanKey) {
+    store[deviceId] = entry;
+  }
 }
 
 /**
@@ -96,8 +105,9 @@ function updateTelemetry(deviceId, data) {
  * @returns {object|null}
  */
 function getTelemetry(deviceId) {
-  const key = deviceId.replace(/-/g, "");
-  return store[key] || null;
+  if (!deviceId) return null;
+  const cleanKey = deviceId.replace(/-/g, "");
+  return store[deviceId] || store[cleanKey] || null;
 }
 
 /**
