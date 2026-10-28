@@ -1,0 +1,70 @@
+{
+  "expo": {
+    "name": "Streetlight",
+    "slug": "streetlight-app",
+    "version": "1.0.0",
+    "orientation": "portrait",
+    "icon": "./assets/adaptive-icon-foreground.png",
+    "scheme": "streetlightapp",
+    "userInterfaceStyle": "automatic",
+    "ios": {
+      "icon": "./assets/LandSkyIcon.png",
+      "infoPlist": {
+        "NSLocationWhenInUseUsageDescription": "Allow streetlight-app to access your location to register assets."
+      }
+    },
+    "android": {
+      "adaptiveIcon": {
+        "backgroundColor": "#FFFFFF",
+        "foregroundImage": "./assets/adaptive-icon-foreground.png"
+      },
+      "predictiveBackGestureEnabled": false,
+      "package": "com.rohit.hbeonlabs.streetlightapp",
+      "permissions": [
+        "ACCESS_COARSE_LOCATION",
+        "ACCESS_FINE_LOCATION"
+      ]
+    },
+    "web": {
+      "favicon": "./assets/LandSkyIcon.png"
+    },
+    "plugins": [
+      [
+        "expo-splash-screen",
+        {
+          "backgroundColor": "#208AEF",
+          "android": {
+            "image": "./assets/LandSkyIcon.png",
+            "imageWidth": 76
+          }
+        }
+      ],
+      [
+        "expo-camera",
+        {
+          "cameraPermission": "Allow streetlight-app to access your camera to scan barcodes."
+        }
+      ],
+      [
+        "expo-image-picker",
+        {
+          "photosPermission": "Allow streetlight-app to access your photos to set a profile picture."
+        }
+      ],
+      "expo-localization",
+      "expo-image",
+      "expo-web-browser",
+      [
+        "expo-build-properties",
+        {
+          "android": {
+            "usesCleartextTraffic": true
+          }
+        }
+      ]
+    ],
+    "experiments": {
+      "reactCompiler": true
+    }
+  }
+}
