@@ -1,0 +1,16 @@
+.env
+.env.*
+!.env.example
+
+node_modules/
+.expo/
+dist/
+build/
+coverage/
+
+android/.gradle/
+android/app/build/
+ios/Pods/
+
+*.jks
+*.keystore

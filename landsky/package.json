@@ -1,0 +1,14 @@
+{
+  "name": "landsky",
+  "version": "1.0.0",
+  "description": "LandSky Smart Streetlight System",
+  "private": true,
+  "scripts": {
+    "dev": "npm --prefix backend-installer run dev",
+    "start": "npm --prefix backend-installer start",
+    "dev:backend": "npm --prefix backend-installer run dev",
+    "dev:frontend": "npm --prefix frontend run dev",
+    "build:frontend": "npm --prefix frontend run build"
+  }
+}
+
