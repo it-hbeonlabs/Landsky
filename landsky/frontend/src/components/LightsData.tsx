@@ -1,3 +1,4 @@
+import { SERVER_IP } from '../config/endpoints';
 import { useState } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { X, Settings2, CalendarClock, RefreshCw, CheckCircle, XCircle, Trash2 } from 'lucide-react';
@@ -17,7 +18,7 @@ interface Props {
   onClose: () => void;
 }
 
-const SERVER_IP = import.meta.env.VITE_SERVER_IP || (typeof window !== 'undefined' ? `${window.location.protocol}//${window.location.hostname}:5001` : 'http://localhost:5001');
+
 
 export function LightsData({ light, isOpen, onClose }: Props) {
   const [activeTab, setActiveTab] = useState<'controls' | 'schedule'>('controls');

@@ -1,3 +1,4 @@
+import { SERVER_IP } from '../../config/endpoints';
 import { useState, useEffect } from 'react';
 import { Power, Settings2, AlertTriangle, Sun, Snowflake, RefreshCw } from 'lucide-react';
 import { useColorState } from '../../hooks/useColorState';
@@ -31,7 +32,7 @@ export function ControlsTab({ ctrl, deviceId, dbId, telemetry }: ControlsTabProp
     if (!dbId) return;
     const fetchLastDim = async () => {
       try {
-        const SERVER_IP = import.meta.env.VITE_SERVER_IP || (typeof window !== 'undefined' ? `${window.location.protocol}//${window.location.hostname}:5001` : 'http://localhost:5001');
+        
         const res = await fetch(`${SERVER_IP}/api/action-logs?light_id=${dbId}&limit=1`);
         if (!res.ok) return;
         const logs = await res.json();

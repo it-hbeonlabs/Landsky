@@ -1,3 +1,4 @@
+import { SERVER_IP } from '../config/endpoints';
 import { useMemo, useState, useEffect } from 'react';
 import { ChevronLeft, Search, Plus, Trash2 } from 'lucide-react';
 import { useAppStore } from '../store/useAppStore';
@@ -53,7 +54,7 @@ export function Gateways() {
     setActionError(null);
 
     try {
-      const SERVER_IP = import.meta.env.VITE_SERVER_IP || (typeof window !== 'undefined' ? `${window.location.protocol}//${window.location.hostname}:5001` : 'http://localhost:5001');
+      
       const url = editingGatewayId 
         ? `${SERVER_IP}/api/gateways/${editingGatewayId}`
         : `${SERVER_IP}/api/gateways`;
@@ -102,7 +103,7 @@ export function Gateways() {
     setActionError(null);
 
     try {
-      const SERVER_IP = import.meta.env.VITE_SERVER_IP || (typeof window !== 'undefined' ? `${window.location.protocol}//${window.location.hostname}:5001` : 'http://localhost:5001');
+      
       const deleteRes = await fetchWithAuth(`${SERVER_IP}/api/gateways/${id}`, {
         method: 'DELETE',
       });

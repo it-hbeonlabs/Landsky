@@ -1,8 +1,9 @@
+import { SERVER_IP } from '../config/endpoints';
 import type { Device } from './types';
 import { fetchWithAuth } from '../utils/api';
 
 // Get Server IP from environment variable
-const SERVER_IP = import.meta.env.VITE_SERVER_IP || (typeof window !== 'undefined' ? `${window.location.protocol}//${window.location.hostname}:5001` : 'http://localhost:5001');
+
 
 export const createDeviceSlice = (set: any, get: any) => ({
   devices: [] as Device[],

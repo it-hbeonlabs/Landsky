@@ -1,3 +1,4 @@
+import { SERVER_IP } from '../config/endpoints';
 import React, { useState } from 'react';
 import {
   Sun, User, Lock, Save, Shield,
@@ -5,7 +6,7 @@ import {
 } from 'lucide-react';
 import { useAppStore } from '../store/useAppStore';
 
-const SERVER_IP = import.meta.env.VITE_SERVER_IP || (typeof window !== 'undefined' ? `${window.location.protocol}//${window.location.hostname}:5001` : 'http://localhost:5001');
+
 import { fetchWithAuth } from '../utils/api';
 import { AddLightModal } from '../components/AddLightModal';
 

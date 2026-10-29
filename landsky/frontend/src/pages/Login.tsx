@@ -1,3 +1,4 @@
+import { SERVER_IP } from '../config/endpoints';
 import { useState } from 'react';
 import { motion } from 'framer-motion';
 import { Eye, EyeOff, Lock, User, AlertCircle } from 'lucide-react';
@@ -22,7 +23,7 @@ export function Login({ onGoToRegister }: { onGoToRegister?: () => void }) {
   const [newPassword, setNewPassword] = useState('');
   const [resetSuccess, setResetSuccess] = useState(false);
 
-  const SERVER_IP = import.meta.env.VITE_SERVER_IP || (typeof window !== 'undefined' ? `${window.location.protocol}//${window.location.hostname}:5001` : 'http://localhost:5001');
+  
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();

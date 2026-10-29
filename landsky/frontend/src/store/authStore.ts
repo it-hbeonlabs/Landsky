@@ -1,4 +1,5 @@
-const SERVER_IP = import.meta.env.VITE_SERVER_IP || (typeof window !== 'undefined' ? `${window.location.protocol}//${window.location.hostname}:5001` : 'http://localhost:5001');
+import { SERVER_IP } from '../config/endpoints';
+
 
 const formatDisplayName = (user: any): string => {
   if (!user) return '';

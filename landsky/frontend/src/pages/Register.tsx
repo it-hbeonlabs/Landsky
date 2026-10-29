@@ -1,3 +1,4 @@
+import { SERVER_IP } from '../config/endpoints';
 import React, { useState } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { Eye, EyeOff, Lock, User, AlertCircle, Mail, Phone, UserCircle} from 'lucide-react';
@@ -30,7 +31,7 @@ export function Register({ onGoToLogin }: { onGoToLogin: () => void }) {
   const [otp, setOtp]           = useState('');
   const [otpError, setOtpError] = useState('');
   
-  const SERVER_IP = import.meta.env.VITE_SERVER_IP || (typeof window !== 'undefined' ? `${window.location.protocol}//${window.location.hostname}:5001` : 'http://localhost:5001');
+  
 
   const handleChange = (e: React.ChangeEvent<HTMLInputElement | HTMLSelectElement>) => {
     setForm(prev => ({ ...prev, [e.target.name]: e.target.value }));

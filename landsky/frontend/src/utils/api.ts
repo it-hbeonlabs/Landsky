@@ -1,6 +1,7 @@
 import { useAppStore } from '../store/useAppStore';
+import { SERVER_IP } from '../config/endpoints';
 
-const SERVER_IP = import.meta.env.VITE_SERVER_IP || (typeof window !== 'undefined' ? `${window.location.protocol}//${window.location.hostname}:5001` : 'http://localhost:5001');
+export { SERVER_IP };
 
 let activeRefreshPromise: Promise<string | null> | null = null;
 

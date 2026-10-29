@@ -1,14 +1,30 @@
-export const SERVER_IP = '13.205.43.53';
+export const getBaseServerUrl = (): string => {
+  const envUrl = import.meta.env.VITE_SERVER_IP;
+  if (envUrl && typeof envUrl === 'string' && envUrl.trim()) {
+    return envUrl.trim().replace(/\/$/, '');
+  }
+  if (typeof window !== 'undefined') {
+    // If running in production (e.g. https://ai-streetlight.com) or over HTTPS, use the current origin (reverse-proxied via Apache on port 443)
+    if (window.location.hostname !== 'localhost' && window.location.hostname !== '127.0.0.1') {
+      return window.location.origin;
+    }
+    // Local development fallback to local backend on port 5001
+    return `${window.location.protocol}//${window.location.hostname}:5001`;
+  }
+  return 'http://localhost:5001';
+};
+
+export const SERVER_IP = getBaseServerUrl();
 
 // ─── API Endpoints ────────────────────────────────────────────────────────────
 export const ENDPOINTS = {
   tts: {
-    console:  `http://${SERVER_IP}/console`,
+    console:  `http://13.205.43.53/console`,
   },
   // Use env variable or default to direct backend url (not proxy)
-  backend: { base: import.meta.env.VITE_SERVER_IP || (typeof window !== 'undefined' ? `${window.location.protocol}//${window.location.hostname}:5001` : 'http://localhost:5001') },
+  backend: { base: SERVER_IP },
   /** @deprecated use backend instead */
-  nodered: { base: import.meta.env.VITE_SERVER_IP || (typeof window !== 'undefined' ? `${window.location.protocol}//${window.location.hostname}:5001` : 'http://localhost:5001') },
+  nodered: { base: SERVER_IP },
 };
 
 // ─── Device Config ────────────────────────────────────────────────────────────

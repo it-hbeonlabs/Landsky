@@ -17,6 +17,7 @@ import { useTheme } from './hooks/useTheme';
 import { useAppStore } from './store/useAppStore';
 
 import { useEffect, useState } from 'react';
+import { SERVER_IP } from './config/endpoints';
 
 function App() {
   useTheme();
@@ -35,10 +36,11 @@ function App() {
       fetchGateways();
 
       // Real-time updates via Server-Sent Events (SSE)
-      const serverIp = import.meta.env.VITE_SERVER_IP || (typeof window !== 'undefined' ? `${window.location.protocol}//${window.location.hostname}:5001` : 'http://localhost:5001');
+      const serverIp = SERVER_IP;
       let es: EventSource | null = null;
       try {
         es = new EventSource(`${serverIp}/api/events`);
+        es.onerror = () => { if (es) { es.close(); es = null; } };
         es.onmessage = (event) => {
           try {
             const data = JSON.parse(event.data);

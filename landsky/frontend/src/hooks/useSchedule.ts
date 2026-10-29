@@ -1,13 +1,13 @@
 import { useState, useEffect, useCallback } from 'react';
 import type { Schedule } from '../components/lightsData/types';
-import { ENDPOINTS } from '../config/endpoints';
+import { ENDPOINTS, SERVER_IP } from '../config/endpoints';
 
 export function useSchedule(lightId: string) {
   const [schedules, setSchedules] = useState<Schedule[]>([]);
 
   const fetchSchedules = useCallback(async () => {
     try {
-      const SERVER_IP = import.meta.env.VITE_SERVER_IP || (typeof window !== 'undefined' ? `${window.location.protocol}//${window.location.hostname}:5001` : 'http://localhost:5001');
+      
       const res = await fetch(`${SERVER_IP}/api/schedules?light_id=${lightId}`);
       if (res.ok) {
         const data = await res.json();

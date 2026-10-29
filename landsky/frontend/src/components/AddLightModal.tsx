@@ -1,3 +1,4 @@
+import { SERVER_IP } from '../config/endpoints';
 import { useState } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { X, Plus, Wifi, Tag, Hash, AlertCircle, CheckCircle } from 'lucide-react';
@@ -105,7 +106,7 @@ export function AddLightModal({ isOpen, onClose }: AddLightModalProps) {
     const ttsId = (ttsDeviceId.trim() || name.trim()).toLowerCase().replace(/\s+/g, '-');
     
     try {
-      const SERVER_IP = import.meta.env.VITE_SERVER_IP || (typeof window !== 'undefined' ? `${window.location.protocol}//${window.location.hostname}:5001` : 'http://localhost:5001');
+      
       const res = await fetchWithAuth(`${SERVER_IP}/api/lights`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
