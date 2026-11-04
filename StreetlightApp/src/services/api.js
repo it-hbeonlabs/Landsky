@@ -22,25 +22,42 @@ const TOKEN_KEYS = {
   USER: '@landsky_user',
 };
 
+// In-memory token cache to guarantee instantaneous access and avoid race conditions
+let inMemoryAccessToken = null;
+let inMemoryRefreshToken = null;
+let onAuthFailureCallback = null;
+
+export function setOnAuthFailure(callback) {
+  onAuthFailureCallback = callback;
+}
+
 // ── Token Management ────────────────────────────────────────────────────────
 
 export async function getAccessToken() {
+  if (inMemoryAccessToken) return inMemoryAccessToken;
   try {
-    return await AsyncStorage.getItem(TOKEN_KEYS.ACCESS);
+    const token = await AsyncStorage.getItem(TOKEN_KEYS.ACCESS);
+    if (token) inMemoryAccessToken = token;
+    return token;
   } catch {
     return null;
   }
 }
 
 export async function getRefreshToken() {
+  if (inMemoryRefreshToken) return inMemoryRefreshToken;
   try {
-    return await AsyncStorage.getItem(TOKEN_KEYS.REFRESH);
+    const token = await AsyncStorage.getItem(TOKEN_KEYS.REFRESH);
+    if (token) inMemoryRefreshToken = token;
+    return token;
   } catch {
     return null;
   }
 }
 
 export async function storeTokens(accessToken, refreshToken) {
+  inMemoryAccessToken = accessToken;
+  inMemoryRefreshToken = refreshToken;
   try {
     await AsyncStorage.multiSet([
       [TOKEN_KEYS.ACCESS, accessToken],
@@ -69,6 +86,8 @@ export async function getStoredUser() {
 }
 
 export async function clearAuthStorage() {
+  inMemoryAccessToken = null;
+  inMemoryRefreshToken = null;
   try {
     await AsyncStorage.multiRemove([TOKEN_KEYS.ACCESS, TOKEN_KEYS.REFRESH, TOKEN_KEYS.USER]);
   } catch (err) {
@@ -82,7 +101,19 @@ export async function clearAuthStorage() {
  * Authenticated fetch — injects Bearer token, retries once on 401 with refresh.
  */
 async function apiFetch(path, options = {}, retry = true) {
-  const token = await getAccessToken();
+  let token = await getAccessToken();
+
+  // If access token is missing but refresh token is present, proactively refresh
+  if (!token) {
+    const refreshToken = await getRefreshToken();
+    if (refreshToken) {
+      const refreshed = await attemptTokenRefresh();
+      if (refreshed) {
+        token = await getAccessToken();
+      }
+    }
+  }
+
   const headers = {
     'Content-Type': 'application/json',
     ...(options.headers || {}),
@@ -94,11 +125,17 @@ async function apiFetch(path, options = {}, retry = true) {
   const url = `${BASE_URL}${path}`;
   const response = await fetch(url, { ...options, headers });
 
-  // If 401 and we have a refresh token, try refreshing
+  // If 401 and we have a retry chance, attempt token refresh and retry once
   if (response.status === 401 && retry) {
     const refreshed = await attemptTokenRefresh();
     if (refreshed) {
-      return apiFetch(path, options, false); // retry once
+      return apiFetch(path, options, false); // retry once with new token
+    } else {
+      // Refresh failed (token expired/revoked): clear storage and notify app
+      await clearAuthStorage();
+      if (onAuthFailureCallback) {
+        onAuthFailureCallback();
+      }
     }
   }
 
@@ -124,15 +161,25 @@ async function attemptTokenRefresh() {
       });
 
       if (!response.ok) {
-        await clearAuthStorage();
+        // Only clear auth storage if server explicitly rejects refresh token (401/403)
+        if (response.status === 401 || response.status === 403) {
+          await clearAuthStorage();
+          if (onAuthFailureCallback) {
+            onAuthFailureCallback();
+          }
+        }
         return false;
       }
 
       const data = await response.json();
-      await storeTokens(data.access_token, data.refresh_token);
-      return true;
-    } catch {
-      await clearAuthStorage();
+      if (data.access_token && data.refresh_token) {
+        await storeTokens(data.access_token, data.refresh_token);
+        return true;
+      }
+      return false;
+    } catch (err) {
+      // Do NOT clear tokens on transient network failure
+      console.warn('Network error while refreshing token:', err);
       return false;
     } finally {
       activeRefreshPromise = null;
@@ -327,11 +374,14 @@ export async function apiResetPassword(email, otp, new_password) {
 
 export async function apiLogout() {
   const refreshToken = await getRefreshToken();
+  const accessToken = await getAccessToken();
   if (refreshToken) {
     try {
+      const headers = { 'Content-Type': 'application/json' };
+      if (accessToken) headers['Authorization'] = `Bearer ${accessToken}`;
       await fetch(`${BASE_URL}/api/auth/logout`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers,
         body: JSON.stringify({ refresh_token: refreshToken }),
       });
     } catch {
@@ -594,8 +644,8 @@ export async function apiDeleteLight(lightDbId) {
     method: 'DELETE',
   });
   if (!response.ok) {
-    const data = await response.json();
-    return { success: false, error: data.error || 'Failed to delete light' };
+    const data = await response.json().catch(() => ({}));
+    return { success: false, error: data.error || (response.status === 401 ? 'Session expired. Please log in again.' : 'Failed to delete light') };
   }
   return { success: true };
 }

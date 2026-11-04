@@ -454,14 +454,8 @@ router.post("/login", loginLimiter, async (req, res) => {
     // Login succeeded: Clear failed attempts
     clearLoginLockout(cleanId, ip);
 
-    // ── Concurrent Sessions Enforcement (Finding 013) ──────────────────────────
-    // Revoke any previous active refresh tokens for this user in MySQL
-    await pool.query(
-      "UPDATE refresh_tokens SET revoked_at = CURRENT_TIMESTAMP WHERE user_id = ? AND revoked_at IS NULL",
-      [user.id]
-    );
-
-    // Establish fresh active session in SessionManager (invalidates prior sessions)
+    // ── Multi-Device Concurrent Sessions Support ───────────────────────────────
+    // Establish fresh active session in SessionManager for this device/client (without invalidating other devices)
     const sessionId = sessionManager.createSession(user.id);
     const accessToken = generateAccessToken(user, sessionId);
 
@@ -570,10 +564,23 @@ router.post("/logout", async (req, res) => {
       [tokenHash]
     );
 
-    if (rows.length > 0) {
-      sessionManager.terminateSession(rows[0].user_id);
+    // If an authorization token with sessionId was sent with logout, terminate only that device's session
+    let sessionIdToTerminate = null;
+    const authHeader = req.headers.authorization;
+    if (authHeader && authHeader.startsWith("Bearer ")) {
+      try {
+        const decoded = jwt.decode(authHeader.slice(7));
+        if (decoded && decoded.sessionId) {
+          sessionIdToTerminate = decoded.sessionId;
+        }
+      } catch (e) {}
     }
 
+    if (rows.length > 0 && sessionIdToTerminate) {
+      sessionManager.terminateSession(rows[0].user_id, sessionIdToTerminate);
+    }
+
+    // Revoke only this device's specific refresh token
     await pool.query(
       "UPDATE refresh_tokens SET revoked_at = CURRENT_TIMESTAMP WHERE token_hash = ? AND revoked_at IS NULL",
       [tokenHash]
@@ -596,8 +603,8 @@ router.post("/terminate-sessions", authenticate, async (req, res) => {
       [req.user.id]
     );
 
-    // Terminate current in-memory active session
-    sessionManager.terminateSession(req.user.id);
+    // Terminate all in-memory active sessions for this user
+    sessionManager.terminateAllSessions(req.user.id);
 
     res.json({ ok: true, message: "All sessions have been terminated." });
   } catch (err) {

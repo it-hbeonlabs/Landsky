@@ -16,6 +16,7 @@ import { useNavigation, useRoute } from '@react-navigation/native';
 import { Ionicons } from '@expo/vector-icons';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import BrightnessControl from '../../components/BrightnessControl';
+import StreetlightDiagram from '../../components/StreetlightDiagram';
 import * as Location from 'expo-location';
 import { reverseGeocodeCoordinates } from '../../services/LocationService';
 import { useTheme } from '../../context/ThemeContext';
@@ -180,7 +181,123 @@ export const StreetlightDetailScreen = () => {
     );
   }
 
-  const isOnline = streetlight.status === 'ON' && realConnectionStatus !== 'off' && realConnectionStatus !== 'offline';
+  const isButtonOn = streetlight.status === 'ON' && realConnectionStatus !== 'off' && realConnectionStatus !== 'offline';
+  const isOnline = isButtonOn;
+
+  const [pendingAck, setPendingAck] = useState(null); // null | 'ON' | 'OFF'
+  const pendingAckTimeoutRef = useRef(null);
+
+  // Acknowledged real device status on the basis of telemetry/uplink
+  const isRealDeviceOn = React.useMemo(() => {
+    if (realConnectionStatus === 'off' || realConnectionStatus === 'offline') {
+      return false;
+    }
+
+    if (liveTelemetry) {
+      if (liveTelemetry.brightness_percent !== undefined && liveTelemetry.brightness_percent !== null) {
+        return Number(liveTelemetry.brightness_percent) > 0;
+      }
+      if (liveTelemetry.relay_state !== undefined && liveTelemetry.relay_state !== null) {
+        const rs = String(liveTelemetry.relay_state).toLowerCase();
+        return rs === 'closed' || rs === '1' || rs === 'on' || rs === 'true';
+      }
+      if (liveTelemetry.output_current_mA !== undefined && liveTelemetry.output_current_mA !== null) {
+        return parseFloat(liveTelemetry.output_current_mA) > 50;
+      }
+      if (liveTelemetry.led_power_W !== undefined && liveTelemetry.led_power_W !== null) {
+        return parseFloat(liveTelemetry.led_power_W) > 0;
+      }
+    }
+
+    if (streetlight?.realStatus !== undefined) {
+      return streetlight.realStatus === 'ON';
+    }
+
+    if (streetlight?.telemetry?.brightness_percent !== undefined) {
+      return Number(streetlight.telemetry.brightness_percent) > 0;
+    }
+
+    return streetlight?.status === 'ON';
+  }, [realConnectionStatus, liveTelemetry, streetlight?.realStatus, streetlight?.telemetry, streetlight?.status]);
+
+  // Once real device acknowledgement arrives, clear pendingAck so diagram updates
+  useEffect(() => {
+    if (!pendingAck) return;
+
+    if (pendingAck === 'ON' && isRealDeviceOn) {
+      setPendingAck(null);
+      if (pendingAckTimeoutRef.current) clearTimeout(pendingAckTimeoutRef.current);
+    } else if (pendingAck === 'OFF' && !isRealDeviceOn) {
+      setPendingAck(null);
+      if (pendingAckTimeoutRef.current) clearTimeout(pendingAckTimeoutRef.current);
+    }
+  }, [pendingAck, isRealDeviceOn]);
+
+  // Rapid polling (every 500ms) while awaiting real device Acknowledgement so app receives it immediately
+  useEffect(() => {
+    if (!pendingAck || !streetlight || streetlight.isGateway) return;
+
+    const ttsId = streetlight.ttsDeviceId || streetlight.id;
+    let active = true;
+
+    const pollImmediate = async () => {
+      try {
+        const data = await apiFetchDeviceTelemetry(ttsId);
+        if (data && active) {
+          setLiveTelemetry(data);
+        }
+      } catch (_) {}
+    };
+
+    pollImmediate();
+    const fastInterval = setInterval(pollImmediate, 500);
+
+    return () => {
+      active = false;
+      clearInterval(fastInterval);
+    };
+  }, [pendingAck, streetlight?.id, streetlight?.ttsDeviceId]);
+
+  useEffect(() => {
+    return () => {
+      if (pendingAckTimeoutRef.current) clearTimeout(pendingAckTimeoutRef.current);
+    };
+  }, []);
+
+  // Diagram state strictly changes on real device Acknowledgement
+  const diagramIsOn = React.useMemo(() => {
+    if (realConnectionStatus === 'off' || realConnectionStatus === 'offline') {
+      return false;
+    }
+    if (pendingAck === 'ON') {
+      return false; // Waiting for real device to acknowledge turning ON -> stay OFF
+    }
+    if (pendingAck === 'OFF') {
+      return true; // Waiting for real device to acknowledge turning OFF -> stay ON
+    }
+    return isRealDeviceOn;
+  }, [realConnectionStatus, pendingAck, isRealDeviceOn]);
+
+  const handleToggleStreetlight = async () => {
+    if (realConnectionStatus === 'off' && !isButtonOn) {
+      Alert.alert('Offline', 'Cannot turn on the streetlight because it is currently offline.');
+      return;
+    }
+
+    const targetState = isButtonOn ? 'OFF' : 'ON';
+    setPendingAck(targetState);
+
+    if (pendingAckTimeoutRef.current) clearTimeout(pendingAckTimeoutRef.current);
+    pendingAckTimeoutRef.current = setTimeout(() => {
+      setPendingAck(null);
+    }, 45000);
+
+    const success = await toggleStreetlight(streetlight.id);
+    if (success === false) {
+      setPendingAck(null);
+      if (pendingAckTimeoutRef.current) clearTimeout(pendingAckTimeoutRef.current);
+    }
+  };
 
   const baseTelemetry = liveTelemetry || streetlight.telemetry || {
     input_voltage_V: '',
@@ -243,43 +360,38 @@ export const StreetlightDetailScreen = () => {
           </Text>
         </View>
 
-        {/* Circular ON/OFF button */}
-        <View style={styles.toggleCenterContainer}>
-          <Pressable
-            onPress={() => {
-              if (realConnectionStatus === 'off' && !isOnline) {
-                Alert.alert('Offline', 'Cannot turn on the streetlight because it is currently offline.');
-                return;
-              }
-              toggleStreetlight(streetlight.id);
-            }}
-            style={({ pressed }) => [
-              styles.circularButton,
-              isOnline ? styles.circularButtonOn : styles.circularButtonOff,
-              pressed && styles.circularButtonPressed,
-            ]}
-          >
-            <View style={[styles.innerCircle]}>
-              <Ionicons
-                name="power"
-                size={56}
-                color={isOnline ? '#FFFFFF' : colors.textDark}
-              />
-              <Text style={[styles.switchLabel, isOnline ? styles.switchLabelOn : styles.switchLabelOff]}>
-                {isOnline ? t('tapToTurnOff') : t('tapToTurnOn')}
-              </Text>
-            </View>
-          </Pressable>
+        {/* Streetlight Diagram (with Top Right corner ON/OFF status based on Real Device Acknowledgement) */}
+        <View style={styles.diagramContainer}>
+          <StreetlightDiagram
+            isOn={diagramIsOn}
+            color={lightColor}
+            isOffline={realConnectionStatus === 'off' || realConnectionStatus === 'offline'}
+            showStatusBadge={true}
+            statusOnText={t('statusOn', { defaultValue: 'ON' })}
+            statusOffText={t('statusOff', { defaultValue: 'OFF' })}
+          />
         </View>
 
-        {/* Status display */}
-        <View style={styles.statusBadgeContainer}>
-          <View style={[styles.statusBadge, isOnline ? styles.statusBadgeOn : styles.statusBadgeOff]}>
-            <View style={[styles.statusDot, { backgroundColor: isOnline ? colors.success : '#BDBDBD' }]} />
-            <Text style={[styles.statusText, { color: isOnline ? colors.success : colors.textMuted }]}>
-              {t('statusLabel')}: {isOnline ? t('statusOn') : t('statusOff')}
+        {/* Small Rectangular ON/OFF Button (changes state immediately on click) */}
+        <View style={styles.rectButtonWrapper}>
+          <Pressable
+            onPress={handleToggleStreetlight}
+            style={({ pressed }) => [
+              styles.rectButton,
+              isButtonOn ? styles.rectButtonOn : styles.rectButtonOff,
+              pressed && styles.rectButtonPressed,
+            ]}
+          >
+            <Ionicons
+              name="power"
+              size={18}
+              color="#FFFFFF"
+              style={{ marginRight: 8 }}
+            />
+            <Text style={[styles.rectButtonText, isButtonOn ? styles.rectButtonTextOn : styles.rectButtonTextOff]}>
+              {isButtonOn ? t('turnAllOff', { defaultValue: 'Turn OFF' }).replace(' All', '') : t('turnAllOn', { defaultValue: 'Turn ON' }).replace(' All', '')}
             </Text>
-          </View>
+          </Pressable>
         </View>
 
         {/* Brightness Control Section */}
@@ -289,6 +401,14 @@ export const StreetlightDetailScreen = () => {
           isOffline={realConnectionStatus === 'off' || realConnectionStatus === 'offline'}
           onApply={async (value) => {
             const finalVal = Math.round(value);
+            const targetState = finalVal > 0 ? 'ON' : 'OFF';
+            setPendingAck(targetState);
+
+            if (pendingAckTimeoutRef.current) clearTimeout(pendingAckTimeoutRef.current);
+            pendingAckTimeoutRef.current = setTimeout(() => {
+              setPendingAck(null);
+            }, 45000);
+
             const success = await updateStreetlightBrightness(
               streetlight.id,
               `${finalVal}%`,
@@ -296,6 +416,8 @@ export const StreetlightDetailScreen = () => {
             );
             
             if (success === false) {
+               setPendingAck(null);
+               if (pendingAckTimeoutRef.current) clearTimeout(pendingAckTimeoutRef.current);
                updateStreetlightBrightness(streetlight.id, '0%', true);
                setTimeout(() => setSliderValue(0), 100);
             }
@@ -642,57 +764,56 @@ const getStyles = (colors) => StyleSheet.create({
     fontWeight: '700',
     color: colors.text,
   },
-  toggleCenterContainer: {
-    alignItems: 'center',
-    justifyContent: 'center',
-    marginVertical: Spacing.xl,
-  },
-  circularButton: {
-    width: 180,
-    height: 180,
-    borderRadius: 90,
-    justifyContent: 'center',
-    alignItems: 'center',
-    borderWidth: 4,
-    shadowOffset: { width: 0, height: 6 },
-    shadowOpacity: 0.15,
-    elevation: 8,
-  },
-  circularButtonOn: {
-    backgroundColor: colors.accentDark,
-    borderColor: colors.border,
-    shadowColor: colors.accentDark,
-    shadowRadius: 20,
-  },
-  circularButtonOff: {
-    backgroundColor: colors.surfaceDark,
-    borderColor: colors.border,
-    shadowColor: '#000000',
-    shadowRadius: 10,
-  },
-  circularButtonPressed: {
-    opacity: 0.85,
-    transform: [{ scale: 0.97 }],
-  },
-  innerCircle: {
-    justifyContent: 'center',
-    alignItems: 'center',
-  },
-  switchLabel: {
-    fontSize: 10,
-    fontWeight: '800',
-    marginTop: Spacing.sm,
-    letterSpacing: 1.2,
-  },
-  switchLabelOn: {
-    color: '#FFFFFF',
-  },
-  switchLabelOff: {
-    color: colors.textDark,
+  diagramContainer: {
+    marginVertical: Spacing.md,
   },
   statusBadgeContainer: {
     alignItems: 'center',
+    marginBottom: Spacing.md,
+  },
+  rectButtonWrapper: {
+    alignItems: 'center',
+    justifyContent: 'center',
     marginBottom: Spacing.xl,
+  },
+  rectButton: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    paddingVertical: 10,
+    paddingHorizontal: 28,
+    borderRadius: Roundness.md || 8,
+    borderWidth: 1.5,
+    shadowColor: '#000000',
+    shadowOffset: { width: 0, height: 2 },
+    shadowOpacity: 0.15,
+    shadowRadius: 4,
+    elevation: 3,
+    minWidth: 150,
+  },
+  rectButtonOn: {
+    backgroundColor: colors.danger,
+    borderColor: colors.danger,
+  },
+  rectButtonOff: {
+    backgroundColor: colors.success,
+    borderColor: colors.success,
+  },
+  rectButtonPressed: {
+    opacity: 0.85,
+    transform: [{ scale: 0.98 }],
+  },
+  rectButtonText: {
+    fontSize: 13,
+    fontWeight: '800',
+    letterSpacing: 0.8,
+    color: '#FFFFFF',
+  },
+  rectButtonTextOn: {
+    color: '#FFFFFF',
+  },
+  rectButtonTextOff: {
+    color: '#FFFFFF',
   },
   statusBadge: {
     flexDirection: 'row',

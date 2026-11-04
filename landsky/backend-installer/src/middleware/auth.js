@@ -27,13 +27,13 @@ function authenticate(req, res, next) {
   try {
     const decoded = jwt.verify(token, JWT_SECRET);
 
-    // Validate concurrent session if sessionId is embedded in the token
+    // Validate session if sessionId is embedded in the token
     if (decoded.sessionId) {
-      const isValid = sessionManager.isValidSession(decoded.id, decoded.sessionId);
+      const isValid = sessionManager.isValidSession(decoded.id, decoded.sessionId, decoded.iat);
       if (!isValid) {
         return res.status(401).json({
-          error: "Session terminated: A new session has been established from another device or browser.",
-          code: "CONCURRENT_SESSION_TERMINATED"
+          error: "Session terminated: This session has been terminated or logged out.",
+          code: "SESSION_TERMINATED"
         });
       }
     }

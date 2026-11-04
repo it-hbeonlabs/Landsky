@@ -4,7 +4,7 @@ import {
   MaterialIcons,
 } from '@expo/vector-icons';
 import { useNavigation } from '@react-navigation/native';
-import { useMemo, useState, useEffect } from 'react';
+import { useMemo, useState, useEffect, useRef } from 'react';
 import {
   Alert,
   Image,
@@ -18,6 +18,7 @@ import {
   View,
 } from 'react-native';
 import BrightnessControl from '../../components/BrightnessControl';
+import StreetlightDiagram from '../../components/StreetlightDiagram';
 import { Roundness } from '../../constants/layout';
 import { Spacing } from '../../constants/spacing';
 import { useApp } from '../../context/AppContext';
@@ -100,6 +101,7 @@ export const AdminDashboardScreen = () => {
     streetlights,
     user,
     notifications,
+    refreshAssets,
     toggleAllLights,
     updateAllLightsBrightness,
     changeAllLightsColor,
@@ -347,15 +349,7 @@ export const AdminDashboardScreen = () => {
     );
   }, [streetlights]);
 
-  // Synchronize lightColor with current lights ledMode
-  useEffect(() => {
-    if (!targetLights || targetLights.length === 0) return;
-    const warmCount = targetLights.filter(
-      (l) => l.ledMode === 'warm' || l.ledMode === 'yellow'
-    ).length;
-    const whiteCount = targetLights.length - warmCount;
-    setLightColor(warmCount > whiteCount ? 'Warm' : 'White');
-  }, [targetLights]);
+  // Note: Light Type is controlled strictly manually by user (default: White, never overwritten automatically)
 
   /*
    * A system is considered ON when at least one streetlight is ON.
@@ -403,8 +397,73 @@ export const AdminDashboardScreen = () => {
     );
   }, [targetLights]);
 
+  // Real device state globally based on actual telemetry
+  const isRealAnyOn = useMemo(() => {
+    if (targetLights.length === 0) return false;
+    return targetLights.some((light) => {
+      const isOff =
+        light.connectionStatus === 'off' ||
+        light.connectionStatus === 'OFF' ||
+        light.connectionStatus === 'offline' ||
+        !light.connectionStatus;
+      if (isOff) return false;
+      if (light.realStatus !== undefined) {
+        return light.realStatus === 'ON';
+      }
+      if (light.telemetry?.brightness_percent !== undefined) {
+        return Number(light.telemetry.brightness_percent) > 0;
+      }
+      return light.status === 'ON';
+    });
+  }, [targetLights]);
+
+  const [pendingAllAck, setPendingAllAck] = useState(null); // null | 'ON' | 'OFF'
+  const pendingAllTimeoutRef = useRef(null);
+
+  // Once real devices acknowledge via telemetry, clear pendingAllAck
+  useEffect(() => {
+    if (!pendingAllAck) return;
+    if (pendingAllAck === 'ON' && isRealAnyOn) {
+      setPendingAllAck(null);
+      if (pendingAllTimeoutRef.current) clearTimeout(pendingAllTimeoutRef.current);
+    } else if (pendingAllAck === 'OFF' && !isRealAnyOn) {
+      setPendingAllAck(null);
+      if (pendingAllTimeoutRef.current) clearTimeout(pendingAllTimeoutRef.current);
+    }
+  }, [pendingAllAck, isRealAnyOn]);
+
+  // Rapid polling while awaiting real device Acknowledgement so app receives it immediately
+  useEffect(() => {
+    if (!pendingAllAck) return;
+
+    // Immediately trigger refreshAssets
+    refreshAssets();
+
+    const fastInterval = setInterval(() => {
+      refreshAssets();
+    }, 600);
+
+    return () => {
+      clearInterval(fastInterval);
+    };
+  }, [pendingAllAck, refreshAssets]);
+
+  useEffect(() => {
+    return () => {
+      if (pendingAllTimeoutRef.current) clearTimeout(pendingAllTimeoutRef.current);
+    };
+  }, []);
+
+  // Global diagram state strictly updates on real device Acknowledgement
+  const diagramAllOn = useMemo(() => {
+    if (allOffline) return false;
+    if (pendingAllAck === 'ON') return false; // Waiting for real device acknowledgement that they turned ON -> stay OFF
+    if (pendingAllAck === 'OFF') return true;  // Waiting for real device acknowledgement that they turned OFF -> stay ON
+    return isRealAnyOn;
+  }, [allOffline, pendingAllAck, isRealAnyOn]);
+
   /*
-   * Toggle ALL streetlights.
+   * Toggle ALL streetlights. Button changes immediately; diagram waits for Acknowledgement.
    */
   const handleToggleAllLights = () => {
     if (targetLights.length === 0) {
@@ -421,6 +480,13 @@ export const AdminDashboardScreen = () => {
       Alert.alert('Offline', 'Cannot turn on lights because all lights are currently offline.');
       return;
     }
+
+    setPendingAllAck(targetStatus);
+
+    if (pendingAllTimeoutRef.current) clearTimeout(pendingAllTimeoutRef.current);
+    pendingAllTimeoutRef.current = setTimeout(() => {
+      setPendingAllAck(null);
+    }, 45000);
 
     toggleAllLights(
       lightColor,
@@ -951,6 +1017,15 @@ export const AdminDashboardScreen = () => {
               </Pressable>
             </View>
 
+            {/* Streetlight Diagram (Global Display based on Real Device Acknowledgement) */}
+            <StreetlightDiagram
+              isOn={diagramAllOn}
+              color={lightColor}
+              isOffline={allOffline}
+              statusOnText={t('statusOn', { defaultValue: 'ON' })}
+              statusOffText={t('statusOff', { defaultValue: 'OFF' })}
+            />
+
             {/* Brightness Control Section */}
             <BrightnessControl
               value={sliderValue}
@@ -967,8 +1042,18 @@ export const AdminDashboardScreen = () => {
                   return;
                 }
                 const finalVal = Math.round(val);
+                const targetState = finalVal > 0 ? 'ON' : 'OFF';
+                setPendingAllAck(targetState);
+
+                if (pendingAllTimeoutRef.current) clearTimeout(pendingAllTimeoutRef.current);
+                pendingAllTimeoutRef.current = setTimeout(() => {
+                  setPendingAllAck(null);
+                }, 45000);
+
                 const success = await updateAllLightsBrightness(lightColor, `${finalVal}%`);
                 if (success === false) {
+                  setPendingAllAck(null);
+                  if (pendingAllTimeoutRef.current) clearTimeout(pendingAllTimeoutRef.current);
                   setTimeout(() => setSliderValue(0), 100);
                 }
               }}

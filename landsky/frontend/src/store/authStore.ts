@@ -88,5 +88,21 @@ export const createAuthSlice = (set: any) => ({
       return false;
     }
   },
-  logout: () => set({ isAuthenticated: false, username: '', name: '', email: '', role: '', token: null, refreshToken: null, currentPage: 'dashboard' as any }),
+  logout: async () => {
+    try {
+      const state = (await import('./useAppStore')).useAppStore.getState();
+      const currentRefresh = state.refreshToken;
+      const currentToken = state.token;
+      if (currentRefresh) {
+        const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+        if (currentToken) headers['Authorization'] = `Bearer ${currentToken}`;
+        fetch(`${SERVER_IP}/api/auth/logout`, {
+          method: 'POST',
+          headers,
+          body: JSON.stringify({ refresh_token: currentRefresh })
+        }).catch(() => {});
+      }
+    } catch (_) {}
+    set({ isAuthenticated: false, username: '', name: '', email: '', role: '', token: null, refreshToken: null, currentPage: 'dashboard' as any });
+  },
 });

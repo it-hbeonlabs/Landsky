@@ -1,3 +1,4 @@
+import { ENDPOINTS } from '../config/endpoints';
 import { useState, useEffect, useRef } from 'react';
 import { animate } from 'framer-motion';
 import { Plus} from 'lucide-react';
@@ -91,10 +92,26 @@ export function Dashboard() {
     };
 
     loadAllTelemetry();
-    const interval = setInterval(loadAllTelemetry, 5000); // 5s live polling
+    const interval = setInterval(loadAllTelemetry, 2000); // 2s live polling
+
+    // Connect to SSE for instant Acknowledgement from real device
+    let es: EventSource | null = null;
+    try {
+      es = new EventSource(`${ENDPOINTS.backend.base}/api/events`);
+      es.onmessage = (event) => {
+        try {
+          const payload = JSON.parse(event.data);
+          if (payload.type === 'LIGHT_STATUS_CHANGED') {
+            loadAllTelemetry();
+          }
+        } catch (_) {}
+      };
+    } catch (_) {}
+
     return () => {
       active = false;
       clearInterval(interval);
+      if (es) es.close();
     };
   }, [deviceIdsKey]);
 

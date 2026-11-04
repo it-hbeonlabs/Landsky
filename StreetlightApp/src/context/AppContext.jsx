@@ -34,6 +34,7 @@ import {
   apiScanQr,
   apiFetchSchedules,
   apiSetDelay,
+  setOnAuthFailure,
 } from '../services/api';
 
 const AppContext = createContext(undefined);
@@ -100,6 +101,16 @@ export const AppProvider = ({ children }) => {
   const [notificationsEnabled, setNotificationsEnabled] = useState(true);
 
   const pendingStates = useRef({});
+
+  // ── Global Session Expiration Listener ─────────────────────────────────
+  useEffect(() => {
+    setOnAuthFailure(() => {
+      setUser(null);
+      setStreetlights([]);
+      setNotifications([]);
+      setSchedules([]);
+    });
+  }, []);
 
   // ── Auto-login on app start ─────────────────────────────────────────────
 
@@ -301,6 +312,10 @@ export const AppProvider = ({ children }) => {
               brightnessPercent = 0;
             }
 
+            // Raw real device status from hardware telemetry before any pending override
+            const rawRealBrightness = brightnessPercent;
+            const rawRealStatus = (!isOffline && brightnessPercent > 0) ? 'ON' : 'OFF';
+
             // Determine ON/OFF status
             let finalStatus = brightnessPercent > 0 ? 'ON' : 'OFF';
             let finalBrightness = `${brightnessPercent}%`;
@@ -343,6 +358,8 @@ export const AppProvider = ({ children }) => {
                 : '',
               status: finalStatus,
               brightness: finalBrightness,
+              realStatus: rawRealStatus,
+              realBrightness: `${rawRealBrightness}%`,
               installer: device.installedBy || '',
               installedAt: device.createdAt || '',
               lastMaintenance: '',
@@ -592,9 +609,11 @@ export const AppProvider = ({ children }) => {
         prev.map(s => s.id === id ? { ...s, status: light.status, brightness: light.brightness } : s)
       );
       console.log('Toggle failed:', result.error);
+      return false;
     } else {
       // Immediately refresh to sync with backend
       refreshAssets();
+      return true;
     }
   };
 
@@ -708,18 +727,44 @@ export const AppProvider = ({ children }) => {
     const light = streetlights.find(s => s.id === id);
     if (!light) return;
 
+    const targetDbId = light.dbId || (typeof light.id === 'number' ? light.id : parseInt(String(light.id).replace(/\D/g, ''), 10));
+
     if (light.isGateway) {
-      const result = await apiDeleteGateway(light.dbId);
+      const result = await apiDeleteGateway(targetDbId);
       if (result.success) {
         setStreetlights(prev => prev.filter(s => s.id !== id));
       } else {
+        if (result.error && (
+          result.error.toLowerCase().includes('authorization') ||
+          result.error.toLowerCase().includes('token') ||
+          result.error.toLowerCase().includes('session')
+        )) {
+          Alert.alert(
+            'Session Expired',
+            'Your session has expired. Please log in again to continue.',
+            [{ text: 'OK', onPress: () => logout() }]
+          );
+          return;
+        }
         Alert.alert('Error', result.error || 'Failed to delete gateway');
       }
     } else {
-      const result = await apiDeleteLight(light.dbId);
+      const result = await apiDeleteLight(targetDbId);
       if (result.success) {
         setStreetlights(prev => prev.filter(s => s.id !== id));
       } else {
+        if (result.error && (
+          result.error.toLowerCase().includes('authorization') ||
+          result.error.toLowerCase().includes('token') ||
+          result.error.toLowerCase().includes('session')
+        )) {
+          Alert.alert(
+            'Session Expired',
+            'Your session has expired. Please log in again to continue.',
+            [{ text: 'OK', onPress: () => logout() }]
+          );
+          return;
+        }
         Alert.alert('Error', result.error || 'Failed to delete light');
       }
     }

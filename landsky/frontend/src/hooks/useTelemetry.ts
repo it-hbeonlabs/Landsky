@@ -1,6 +1,7 @@
 import { useState, useEffect, useCallback, useRef } from 'react';
 import { fetchTelemetry } from '../services/backendTelemetry';
 import type { TelemetryData } from '../services/backendTelemetry';
+import { ENDPOINTS } from '../config/endpoints';
 
 interface UseTelemetryReturn {
   data: TelemetryData | null;
@@ -10,7 +11,7 @@ interface UseTelemetryReturn {
   refresh: () => void;
 }
 
-const POLL_INTERVAL_MS = 5000; // 5-second live polling
+const POLL_INTERVAL_MS = 2000; // 2-second live polling
 
 export function useTelemetry(deviceId?: string | null): UseTelemetryReturn {
   const [data, setData] = useState<TelemetryData | null>(null);
@@ -31,6 +32,31 @@ export function useTelemetry(deviceId?: string | null): UseTelemetryReturn {
     }
     setIsLoading(false);
   }, [deviceId]);
+
+  // Connect to SSE stream for immediate real-time Acknowledgement from the real device
+  useEffect(() => {
+    let es: EventSource | null = null;
+    try {
+      es = new EventSource(`${ENDPOINTS.backend.base}/api/events`);
+      es.onmessage = (event) => {
+        try {
+          const payload = JSON.parse(event.data);
+          if (payload.type === 'LIGHT_STATUS_CHANGED') {
+            const target = deviceId ? String(deviceId).toLowerCase() : '';
+            const evDev = payload.deviceId ? String(payload.deviceId).toLowerCase() : '';
+            const evName = payload.lightName ? String(payload.lightName).toLowerCase() : '';
+            if (!target || evDev.includes(target) || target.includes(evDev) || evName.includes(target) || target.includes(evName)) {
+              load();
+            }
+          }
+        } catch (_) {}
+      };
+    } catch (_) {}
+
+    return () => {
+      if (es) es.close();
+    };
+  }, [deviceId, load]);
 
   useEffect(() => {
     setTimeout(load, 0);

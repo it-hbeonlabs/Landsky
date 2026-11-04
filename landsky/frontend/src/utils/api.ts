@@ -30,11 +30,14 @@ async function refreshAuthTokens(): Promise<string | null> {
         useAppStore.setState({ token: newToken, refreshToken: newRefreshToken });
         return newToken;
       } else {
-        store.logout();
+        // Only trigger logout if server explicitly rejected the refresh token (401/403)
+        if (refreshResponse.status === 401 || refreshResponse.status === 403) {
+          store.logout();
+        }
         return null;
       }
     } catch {
-      store.logout();
+      // Network drop: do NOT log out the user on transient network errors
       return null;
     } finally {
       activeRefreshPromise = null;

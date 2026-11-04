@@ -48,7 +48,7 @@ app.get("/api/health", (req, res) => {
 
 // ── Real-time Events (SSE) ──────────────────────────────────────────────────
 const { addClient, removeClient } = require("./services/eventService");
-app.get("/api/events", (req, res) => {
+app.get(["/api/events", "/smartlight/events"], (req, res) => {
   const origin = req.headers.origin;
   const sseHeaders = {
     "Content-Type": "text/event-stream",

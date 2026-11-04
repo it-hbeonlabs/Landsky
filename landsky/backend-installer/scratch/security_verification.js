@@ -331,13 +331,18 @@ async function runTests() {
   const sessionB = sessionManager.createSession(testUser);
   assert.strictEqual(sessionManager.isValidSession(testUser, sessionB), true);
 
-  // Session 1 on Browser A is now INVALID!
+  // Both sessions must remain valid simultaneously for concurrent app & website usage
   assert.strictEqual(
     sessionManager.isValidSession(testUser, sessionA),
-    false,
-    "Prior session must be terminated upon concurrent login"
+    true,
+    "Prior session on Browser A must remain valid when Mobile App B logs in"
   );
-  console.log("  ✅ PASS: Concurrent login from new browser invalidates prior active session.\n");
+  assert.strictEqual(
+    sessionManager.isValidSession(testUser, sessionB),
+    true,
+    "New session on Mobile App B must also be valid"
+  );
+  console.log("  ✅ PASS: Concurrent sessions from app and website both active simultaneously.\n");
   passed++;
 
   console.log("=================================================================");

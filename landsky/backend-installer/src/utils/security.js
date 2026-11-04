@@ -338,10 +338,12 @@ function clearPasswordChangeLockout(userId, ip) {
 // ─────────────────────────────────────────────────────────────────────────────
 
 /**
- * Tracks the single active session per user.
- * Map: userId (number/string) -> { sessionId, createdAt, lastSeen }
+ * Tracks active sessions per user across multiple concurrent devices (mobile app, website, etc.).
+ * Map: userId (string) -> Map<sessionId, { sessionId, createdAt, lastSeen }>
  */
-const activeUserSessions = new Map();
+const activeUserSessions = new Map(); // userId -> Map<sessionId, sessionData>
+const revokedSessionIds = new Set();  // Set<sessionId> for explicitly terminated sessions
+const userRevocationTimestamps = new Map(); // userId -> timestamp of bulk revocation
 
 const sessionManager = {
   createSession(userId) {
@@ -351,35 +353,90 @@ const sessionManager = {
       createdAt: Date.now(),
       lastSeen: Date.now()
     };
-    activeUserSessions.set(String(userId), sessionData);
+    const uidStr = String(userId);
+    if (!activeUserSessions.has(uidStr)) {
+      activeUserSessions.set(uidStr, new Map());
+    }
+    const userSessions = activeUserSessions.get(uidStr);
+
+    // Keep up to 50 active concurrent sessions per user, evicting the oldest if needed
+    if (userSessions.size >= 50) {
+      const oldestSessionId = userSessions.keys().next().value;
+      userSessions.delete(oldestSessionId);
+    }
+
+    userSessions.set(sessionId, sessionData);
     return sessionId;
   },
 
-  isValidSession(userId, sessionId) {
+  isValidSession(userId, sessionId, tokenIat = null) {
     if (!sessionId) return false;
-    const current = activeUserSessions.get(String(userId));
-    if (!current) {
-      // If server was restarted, re-establish this active session
-      activeUserSessions.set(String(userId), {
+    const uidStr = String(userId);
+
+    // 1. Check if this specific session was explicitly revoked/logged out
+    if (revokedSessionIds.has(sessionId)) {
+      return false;
+    }
+
+    // 2. Check if all sessions for this user were revoked (password reset / terminate-all)
+    const userRevokedAt = userRevocationTimestamps.get(uidStr);
+    if (userRevokedAt) {
+      const session = activeUserSessions.get(uidStr)?.get(sessionId);
+      const sessionTime = session ? session.createdAt : (tokenIat ? tokenIat * 1000 : 0);
+      if (sessionTime && sessionTime < userRevokedAt) {
+        return false;
+      }
+    }
+
+    // 3. Register or update the session in activeUserSessions (ensures resilience across restarts)
+    if (!activeUserSessions.has(uidStr)) {
+      activeUserSessions.set(uidStr, new Map());
+    }
+    const userSessions = activeUserSessions.get(uidStr);
+    let session = userSessions.get(sessionId);
+    if (!session) {
+      session = {
         sessionId,
-        createdAt: Date.now(),
+        createdAt: tokenIat ? tokenIat * 1000 : Date.now(),
         lastSeen: Date.now()
-      });
-      return true;
+      };
+      userSessions.set(sessionId, session);
+    } else {
+      session.lastSeen = Date.now();
     }
-    if (current.sessionId === sessionId) {
-      current.lastSeen = Date.now();
-      return true;
-    }
-    return false;
+
+    return true;
   },
 
-  terminateSession(userId) {
-    activeUserSessions.delete(String(userId));
+  terminateSession(userId, sessionId = null) {
+    const uidStr = userId ? String(userId) : null;
+    if (sessionId) {
+      revokedSessionIds.add(sessionId);
+      if (uidStr && activeUserSessions.has(uidStr)) {
+        activeUserSessions.get(uidStr).delete(sessionId);
+      }
+    } else if (uidStr) {
+      userRevocationTimestamps.set(uidStr, Date.now());
+      activeUserSessions.delete(uidStr);
+    }
+  },
+
+  terminateAllSessions(userId) {
+    const uidStr = String(userId);
+    userRevocationTimestamps.set(uidStr, Date.now());
+    activeUserSessions.delete(uidStr);
   },
 
   getActiveSession(userId) {
-    return activeUserSessions.get(String(userId)) || null;
+    const userSessions = activeUserSessions.get(String(userId));
+    if (!userSessions || userSessions.size === 0) return null;
+    const sessions = Array.from(userSessions.values());
+    return sessions[sessions.length - 1] || null;
+  },
+
+  getActiveSessions(userId) {
+    const userSessions = activeUserSessions.get(String(userId));
+    return userSessions ? Array.from(userSessions.values()) : [];
   }
 };
 

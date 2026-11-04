@@ -204,99 +204,133 @@ function isGatewayConnOnline(buf) {
       console.log(`📨 Telemetry [${deviceId}]:`, JSON.stringify(telemetryData).slice(0, 120));
 
       // Check if this is a partial Ack payload (e.g. just brightness) rather than full telemetry
-      // Full telemetry should have input_voltage_V or operating_time_hours
-      const isFullTelemetry = telemetryData.input_voltage_V !== null && telemetryData.input_voltage_V !== undefined 
-                           || telemetryData.operating_time_hours !== null && telemetryData.operating_time_hours !== undefined;
+      const isFullTelemetry = (telemetryData.input_voltage_V !== null && telemetryData.input_voltage_V !== undefined) 
+                           || (telemetryData.operating_time_hours !== null && telemetryData.operating_time_hours !== undefined);
 
+      // 1. Resolve light from DB by name, serial_number, cleanKey, or id
+      let lightId = null;
+      let lightName = deviceId;
+      let lightSerial = devEui;
+
+      try {
+        const [lRows] = await pool.query(
+          `SELECT id, name, serial_number, fault_status, connection_status
+           FROM lights
+           WHERE name = ?
+              OR serial_number = ?
+              OR LOWER(serial_number) = LOWER(?)
+              OR REPLACE(name, '-', '') = REPLACE(?, '-', '')
+              OR REPLACE(name, ' ', '') = REPLACE(?, ' ', '')
+              OR id = ?
+           LIMIT 1`,
+          [deviceId, devEui, devEui, deviceId, deviceId, deviceId]
+        );
+        if (lRows.length > 0) {
+          lightId = lRows[0].id;
+          lightName = lRows[0].name || deviceId;
+          lightSerial = lRows[0].serial_number || devEui;
+        }
+      } catch (err) {
+        console.error(`❌ DB error looking up light ${deviceId}:`, err.message);
+      }
+
+      // 2. Any device uplink proves it is ONLINE — immediately update lights table
+      if (lightId) {
+        pool.query(
+          "UPDATE lights SET last_seen_time = CURRENT_TIMESTAMP, connection_status = 'on', updated_at = CURRENT_TIMESTAMP WHERE id = ?",
+          [lightId]
+        ).catch((err) => console.error(`❌ Error updating connection_status for ${deviceId}:`, err.message));
+      }
+
+      // 3. Determine brightness and relay state from telemetry/Ack
+      const hasBrightness = telemetryData.brightness_percent !== null && telemetryData.brightness_percent !== undefined;
+      const newBrightness = hasBrightness ? Number(telemetryData.brightness_percent) : null;
+      const relayState = newBrightness !== null
+        ? (newBrightness > 0 ? "closed" : "open")
+        : (telemetryData.relay_state || null);
+
+      // 4. Immediately update in-memory telemetryStore for all keys (deviceId, lightName, serial, ID)
+      const existingTel = getTelemetry(deviceId) || (lightName ? getTelemetry(lightName) : {}) || {};
+      const mergedTel = {
+        ...existingTel,
+        ...telemetryData,
+        ts: Date.now(),
+        device_id: lightName || deviceId,
+        acknowledged: true,
+      };
+      if (newBrightness !== null) {
+        mergedTel.brightness_percent = newBrightness;
+        mergedTel.relay_state = relayState;
+      }
+
+      updateTelemetry(deviceId, mergedTel);
+      if (lightName && lightName !== deviceId) {
+        updateTelemetry(lightName, mergedTel);
+      }
+      if (lightSerial) {
+        updateTelemetry(lightSerial, mergedTel);
+      }
+      if (lightId) {
+        updateTelemetry(String(lightId), mergedTel);
+      }
+
+      // 5. Database Persistence
       if (isFullTelemetry) {
-        // 1. Update in-memory store (fast reads)
-        updateTelemetry(deviceId, telemetryData);
-
-        // 2. Persist to database
         persistTelemetryToDb(deviceId, telemetryData).catch((err) =>
           console.error(`❌ DB persist error for ${deviceId}:`, err.message)
         );
-      } else {
-        // It's a partial ACK payload (just brightness).
-        // The user specifically wants to only update the UI if the light toggles ON/OFF (i.e. x or y is 0).
-        const currentTelemetry = getTelemetry(deviceId);
-        if (currentTelemetry && telemetryData.brightness_percent !== undefined) {
-          const oldBrightness = currentTelemetry.brightness_percent || 0;
-          const newBrightness = telemetryData.brightness_percent || 0;
-          
-          if (oldBrightness === 0 || newBrightness === 0) {
-            try {
-              const [lRows] = await pool.query("SELECT id FROM lights WHERE name = ?", [deviceId]);
-              if (lRows.length > 0) {
-                const [logRows] = await pool.query("SELECT dim_value FROM light_action_logs WHERE light_id = ? ORDER BY created_at DESC LIMIT 1", [lRows[0].id]);
-                if (logRows.length > 0) {
-                  const expected = logRows[0].dim_value;
-                  if (Math.abs(newBrightness - expected) <= 2) {
-                    // Toggling ON or OFF: update the store to trigger the UI change, keeping existing fields
-                    const relayState = newBrightness > 0 ? 'closed' : 'open';
-                    const merged = { ...currentTelemetry, brightness_percent: newBrightness, relay_state: relayState };
-                    updateTelemetry(deviceId, merged);
-                    broadcastEvent({
-                      type: "LIGHT_STATUS_CHANGED",
-                      deviceId,
-                      brightness_percent: newBrightness,
-                      relay_state: relayState,
-                      timestamp: Date.now(),
-                    });
-                    pool.query("UPDATE light_status SET brightness_percent = ?, relay_state = ? WHERE light_id = ?", [newBrightness, relayState, lRows[0].id]).catch(() => {});
-                    console.log(`⚡ Ack payload toggled power for ${deviceId} (matched log ${expected}% -> ${newBrightness}%). UI updated.`);
-                  } else {
-                    console.log(`⚡ Ack payload for ${deviceId} (${newBrightness}%) ignored for UI, expected log (${expected}%).`);
-                  }
-                }
-              }
-            } catch (err) {
-              console.error(`❌ DB error checking action logs for ${deviceId}:`, err.message);
-            }
-          } else {
-            console.log(`⚡ Ack payload for ${deviceId} (${oldBrightness}% -> ${newBrightness}%) ignored for UI to prevent slider bounce.`);
-          }
-        }
+      } else if (lightId && newBrightness !== null) {
+        pool.query(`
+          INSERT INTO light_status (light_id, brightness_percent, relay_state)
+          VALUES (?, ?, ?)
+          ON DUPLICATE KEY UPDATE
+            brightness_percent = ?,
+            relay_state = ?
+        `, [lightId, newBrightness, relayState, newBrightness, relayState]).catch((err) =>
+          console.error(`❌ DB status update error for ${deviceId}:`, err.message)
+        );
       }
 
-      // ── Command verification & retry ────────────────────────────────────────
-      const target = getTargetCommand(deviceId);
+      // 6. Command verification & retry
+      const target = getTargetCommand(deviceId) || (lightName ? getTargetCommand(lightName) : null);
       if (target) {
         const maxRetries = 3;
-
-        // --- Case 1: brightness-based commands (dimming / on / off) ---
-        if (target.expectedBrightness !== null && telemetryData.brightness_percent !== undefined && telemetryData.brightness_percent !== null) {
-          if (Math.abs(telemetryData.brightness_percent - target.expectedBrightness) > 1) {
-            if (target.retryCount < maxRetries) {
-              console.log(`⚠️  Brightness mismatch for ${deviceId}: got ${telemetryData.brightness_percent}%, expected ${target.expectedBrightness}%. Resending... (attempt ${target.retryCount + 1})`);
-              incrementRetry(deviceId);
-              sendDownlink(deviceId, target.hexPayload, 1).catch(err => console.error(`❌ Retry downlink error for ${deviceId}:`, err.response?.data || err.message));
-            } else {
-              console.log(`❌ Max retries reached for ${deviceId} (brightness). Giving up.`);
-              clearTargetCommand(deviceId);
-            }
-          } else {
+        if (target.expectedBrightness !== null && newBrightness !== null) {
+          if (Math.abs(newBrightness - target.expectedBrightness) <= 2) {
             console.log(`✅ Brightness confirmed ${target.expectedBrightness}% for ${deviceId}.`);
             clearTargetCommand(deviceId);
-          }
-
-        // --- Case 2: colour-based commands (warm / white) ---
-        } else if (target.expectedColor !== null && telemetryData.led_mode !== undefined && telemetryData.led_mode !== null) {
-          if (telemetryData.led_mode !== target.expectedColor) {
-            if (target.retryCount < maxRetries) {
-              console.log(`⚠️  LED mode mismatch for ${deviceId}: got '${telemetryData.led_mode}', expected '${target.expectedColor}'. Resending... (attempt ${target.retryCount + 1})`);
-              incrementRetry(deviceId);
-              sendDownlink(deviceId, target.hexPayload, 1).catch(err => console.error(`❌ Retry downlink error for ${deviceId}:`, err.response?.data || err.message));
-            } else {
-              console.log(`❌ Max retries reached for ${deviceId} (colour). Giving up.`);
-              clearTargetCommand(deviceId);
-            }
+            if (lightName) clearTargetCommand(lightName);
+          } else if (target.retryCount < maxRetries) {
+            console.log(`⚠️  Brightness mismatch for ${deviceId}: got ${newBrightness}%, expected ${target.expectedBrightness}%. Resending... (attempt ${target.retryCount + 1})`);
+            incrementRetry(deviceId);
+            sendDownlink(deviceId, target.hexPayload, 1).catch(err => console.error(`❌ Retry downlink error for ${deviceId}:`, err.response?.data || err.message));
           } else {
+            console.log(`❌ Max retries reached for ${deviceId} (brightness). Giving up.`);
+            clearTargetCommand(deviceId);
+            if (lightName) clearTargetCommand(lightName);
+          }
+        } else if (target.expectedColor !== null && telemetryData.led_mode) {
+          if (telemetryData.led_mode === target.expectedColor) {
             console.log(`✅ LED mode confirmed '${target.expectedColor}' for ${deviceId}.`);
             clearTargetCommand(deviceId);
+            if (lightName) clearTargetCommand(lightName);
           }
         }
       }
+
+      // 7. Broadcast real-time SSE event immediately to website and app
+      broadcastEvent({
+        type: "LIGHT_STATUS_CHANGED",
+        deviceId,
+        lightName: lightName || deviceId,
+        lightId,
+        brightness_percent: newBrightness !== null ? newBrightness : mergedTel.brightness_percent,
+        relay_state: relayState || mergedTel.relay_state,
+        acknowledged: true,
+        timestamp: Date.now(),
+      });
+
+      console.log(`⚡ [ACK RECEIVED] ${deviceId} (${lightName}): ${newBrightness !== null ? newBrightness + '%' : 'telemetry'} (relay: ${relayState})`);
 
     } catch (err) {
       console.error("❌ MQTT message parse error:", err.message);
@@ -325,10 +359,17 @@ function isGatewayConnOnline(buf) {
  * 3. Updates lights.last_seen_time, connection_status, fault_status
  */
 async function persistTelemetryToDb(deviceId, data) {
-  // Find the light by name (ChirpStack device_id matches lights.name)
+  // Find the light by name, serial_number, cleanKey, or id
   const [lightRows] = await pool.query(
-    "SELECT id, fault_status FROM lights WHERE name = ?",
-    [deviceId]
+    `SELECT id, fault_status FROM lights
+     WHERE name = ?
+        OR serial_number = ?
+        OR LOWER(serial_number) = LOWER(?)
+        OR REPLACE(name, '-', '') = REPLACE(?, '-', '')
+        OR REPLACE(name, ' ', '') = REPLACE(?, ' ', '')
+        OR id = ?
+     LIMIT 1`,
+    [deviceId, deviceId, deviceId, deviceId, deviceId, deviceId]
   );
 
   if (lightRows.length === 0) {
@@ -542,8 +583,11 @@ function parseRawPayload(base64Str) {
     
     // Support 1-byte Acknowledgement payload (just brightness)
     if (buf.length === 1) {
+      const raw = buf[0];
+      const brightness = raw > 100 ? Math.round(raw / 2) : raw;
       return {
-        brightness_percent: 2* buf[0] / 2, // 0-200 -> 0-100%
+        brightness_percent: brightness,
+        relay_state: brightness > 0 ? "closed" : "open",
       };
     }
 
