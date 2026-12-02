@@ -37,12 +37,45 @@ CREATE TABLE IF NOT EXISTS pending_accounts (
 );
 
 CREATE TABLE IF NOT EXISTS email_verifications (
-  email VARCHAR(255) PRIMARY KEY,
-  otp VARCHAR(6) NOT NULL,
-  expires_at TIMESTAMP NOT NULL,
+  email VARCHAR(255) NOT NULL,
+  purpose VARCHAR(32) NOT NULL DEFAULT 'register',
+  otp VARCHAR(128) NOT NULL,
+  expires_at DATETIME NOT NULL,
   is_verified BOOLEAN DEFAULT FALSE,
+  attempt_count INT NOT NULL DEFAULT 0,
+  resend_count INT NOT NULL DEFAULT 0,
+  last_sent_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
   created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-  updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
+  updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  PRIMARY KEY (email, purpose)
+);
+
+CREATE TABLE IF NOT EXISTS user_sessions (
+  session_id VARCHAR(128) PRIMARY KEY,
+  user_id INT NOT NULL,
+  ip_address VARCHAR(64),
+  user_agent VARCHAR(255),
+  created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+  last_seen_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+  expires_at DATETIME NOT NULL,
+  revoked_at TIMESTAMP NULL,
+  FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+);
+
+CREATE INDEX idx_user_sessions_user ON user_sessions (user_id, revoked_at);
+
+CREATE TABLE IF NOT EXISTS security_rate_limits (
+  bucket_key VARCHAR(255) PRIMARY KEY,
+  hit_count INT NOT NULL DEFAULT 0,
+  window_start DATETIME NOT NULL,
+  expires_at DATETIME NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS security_lockouts (
+  lock_key VARCHAR(255) PRIMARY KEY,
+  attempts INT NOT NULL DEFAULT 0,
+  locked_until DATETIME NULL,
+  last_attempt DATETIME NOT NULL
 );
 
 CREATE INDEX idx_users_first_name ON users (first_name);
@@ -51,6 +84,7 @@ CREATE INDEX idx_users_last_name ON users (last_name);
 CREATE TABLE refresh_tokens (
   id          INT AUTO_INCREMENT PRIMARY KEY,
   user_id     INT NOT NULL,
+  session_id  VARCHAR(128) NULL,
   token_hash  VARCHAR(255) UNIQUE NOT NULL,
   expires_at  TIMESTAMP NOT NULL,
   revoked_at  TIMESTAMP NULL,
@@ -60,6 +94,7 @@ CREATE TABLE refresh_tokens (
 );
 
 CREATE INDEX idx_refresh_tokens_user_id ON refresh_tokens (user_id);
+CREATE INDEX idx_refresh_tokens_session ON refresh_tokens (session_id);
 
 -- -----------------------------------------
 -- GATEWAYS

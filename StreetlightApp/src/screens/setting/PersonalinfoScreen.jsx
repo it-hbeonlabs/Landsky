@@ -25,7 +25,7 @@ import CustomAlert from '../../components/CustomAlert';
 import CustomInput from '../../components/CustomInput';
 
 export const ChangeSettingScreen = () => {
-  const { user, updateUser, deleteUserAccount } = useApp();
+  const { user, updateUser, changePassword, deleteUserAccount } = useApp();
   const { t, currentLanguageName } = useTranslation();
   const { colors, isDark } = useTheme();
   const navigation = useNavigation();
@@ -149,7 +149,7 @@ export const ChangeSettingScreen = () => {
       return;
     }
     if (
-      newPassword.length < 8 ||
+      newPassword.length < 12 ||
       !/[A-Z]/.test(newPassword) ||
       !/[a-z]/.test(newPassword) ||
       !/[0-9]/.test(newPassword) ||
@@ -157,17 +157,21 @@ export const ChangeSettingScreen = () => {
     ) {
       Alert.alert(
         t('error') || 'Error',
-        'Password must be at least 8 characters and include uppercase, lowercase, a number, and a special character.'
+        'Password must be at least 12 characters and include uppercase, lowercase, a number, and a special character.'
       );
       return;
     }
 
-    await updateUser({ password: newPassword });
+    const result = await changePassword(oldPassword, newPassword);
+    if (!result.success) {
+      Alert.alert(t('error') || 'Error', result.error || 'Failed to change password');
+      return;
+    }
     setPasswordModalVisible(false);
     setOldPassword('');
     setNewPassword('');
     setConfirmPassword('');
-    Alert.alert(t('success') || 'Success', 'Password changed successfully!');
+    Alert.alert(t('success') || 'Success', result.message || 'Password changed successfully!');
   };
 
   const handleClearCache = () => {
@@ -330,6 +334,8 @@ export const ChangeSettingScreen = () => {
               placeholderTextColor={colors.textDark}
               style={styles.modalInput}
               autoCapitalize="none"
+              autoComplete="off"
+              importantForAutofill="no"
               autoFocus
             />
             <View style={styles.modalButtons}>
@@ -355,6 +361,8 @@ export const ChangeSettingScreen = () => {
               placeholder={t('firstNamePlaceholder') || 'First Name'}
               placeholderTextColor={colors.textDark}
               style={styles.modalInput}
+              autoComplete="off"
+              importantForAutofill="no"
               autoFocus
             />
             <TextInput
@@ -363,6 +371,8 @@ export const ChangeSettingScreen = () => {
               placeholder={t('lastNamePlaceholder') || 'Last Name'}
               placeholderTextColor={colors.textDark}
               style={styles.modalInput}
+              autoComplete="off"
+              importantForAutofill="no"
             />
             <View style={styles.modalButtons}>
               <Pressable onPress={() => setNameModalVisible(false)} style={[styles.modalBtn, styles.modalBtnCancel]}>
@@ -463,13 +473,17 @@ export const ChangeSettingScreen = () => {
               onChangeText={setOldPassword}
               placeholder={t('currentPassword') || 'Current Password'}
               secureTextEntry
+              autoComplete="current-password"
+              textContentType="password"
               iconName="lock-closed-outline"
             />
             <CustomInput
               value={newPassword}
               onChangeText={setNewPassword}
-              placeholder={t('newPassword') || 'New Password'}
+              placeholder={t('newPassword') || 'New Password (min 12 chars)'}
               secureTextEntry
+              autoComplete="new-password"
+              textContentType="newPassword"
               iconName="lock-closed-outline"
             />
             <CustomInput
@@ -477,6 +491,8 @@ export const ChangeSettingScreen = () => {
               onChangeText={setConfirmPassword}
               placeholder={t('confirmNewPassword') || 'Confirm New Password'}
               secureTextEntry
+              autoComplete="new-password"
+              textContentType="newPassword"
               iconName="lock-closed-outline"
             />
             <View style={styles.modalButtons}>

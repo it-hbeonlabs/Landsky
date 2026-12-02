@@ -1,11 +1,5 @@
 /**
- * Control Routes — handles streetlight control commands.
- * 
- * Receives commands from the frontend and sends downlink payloads
- * directly to ChirpStack via the Application Server API.
- * 
- * Now also logs every command to light_action_logs in the database.
- * Converted for MySQL (using mysql2/promise).
+ * Control Routes — handles authenticated streetlight control commands.
  */
 
 const express = require("express");
@@ -16,39 +10,37 @@ const pool = require("../config/db");
 const { authenticate } = require("../middleware/auth");
 const { updateTelemetry, getTelemetry } = require("../services/telemetryStore");
 const { broadcastEvent } = require("../services/eventService");
+const {
+  parsePositiveInt,
+  getOrgUserId,
+  canAccessLightRecord,
+  hasDangerousContent,
+} = require("../utils/security");
 
-// ── Payload Encoders ───────────────────────────────────────────────────────────
-// ChirpStack downlink payload is a SINGLE BYTE: the brightness value (0–100 decimal).
-//   0x00 = off (0%)
-//   0x0A = 10%
-//   0x64 = 100% (full brightness)
-
-/** Encode brightness level (0-100) as a single hex byte */
 function encodeBrightness(level) {
   const clamped = Math.max(0, Math.min(100, Math.round(level)));
   return clamped.toString(16).padStart(2, "0").toUpperCase();
 }
 
-const POWER_ON_HEX  = "64";  // 100 decimal = 100% brightness
-const POWER_OFF_HEX = "00";  // 0 decimal = off
-const WARM_LIGHT_HEX = "6F"; // warm CCT colour
-const WHITE_LIGHT_HEX = "70"; // white CCT colour
+const POWER_ON_HEX = "64";
+const POWER_OFF_HEX = "00";
+const WARM_LIGHT_HEX = "6F";
+const WHITE_LIGHT_HEX = "70";
 
-/**
- * Log an action to light_action_logs (async, fire-and-forget).
- */
 async function logAction(deviceId, action, dimValue, color = null) {
   try {
-    // Look up the light's DB id by name or ID
+    const clean = String(deviceId).replace(/-/g, "");
+    const numericId = parsePositiveInt(deviceId);
     const [rows] = await pool.query(
-      "SELECT id FROM lights WHERE name = ? OR id = ? OR REPLACE(name, '-', '') = ? LIMIT 1",
-      [deviceId, deviceId, deviceId.replace(/-/g, "")]
+      numericId
+        ? "SELECT id FROM lights WHERE name = ? OR id = ? OR REPLACE(name, '-', '') = ? LIMIT 1"
+        : "SELECT id FROM lights WHERE name = ? OR REPLACE(name, '-', '') = ? LIMIT 1",
+      numericId ? [deviceId, numericId, clean] : [deviceId, clean]
     );
 
-    if (rows.length === 0) return; // device not in DB
+    if (rows.length === 0) return;
 
     const lightId = rows[0].id;
-
     const [existing] = await pool.query("SELECT id FROM light_action_logs WHERE light_id = ?", [lightId]);
     if (existing.length > 0) {
       await pool.query(
@@ -62,38 +54,48 @@ async function logAction(deviceId, action, dimValue, color = null) {
       );
     }
   } catch (err) {
-    console.error(`⚠️  Failed to log action for ${deviceId}:`, err.message);
+    console.error(`⚠️ Failed to log action for ${deviceId}:`, err.message);
   }
 }
 
 /**
  * POST /smartlight/control
- * Body: { device_id, topic, method, value }
- * 
- * method: setDimming | setMaxCurrent | powerOn | powerOff | resetDriver | setWarmLight | setWhiteLight
  */
-router.post("/control", async (req, res) => {
-  const { device_id, method, value } = req.body;
+router.post("/control", authenticate, async (req, res) => {
+  const { device_id, method, value } = req.body || {};
 
-  if (!device_id || !method) {
+  if (!device_id || typeof device_id !== "string" || !method || typeof method !== "string") {
     return res.status(400).json({ error: "device_id and method are required" });
   }
 
-  console.log(`🎮 Control command: ${method} for ${device_id} (value: ${value})`);
+  const cleanDeviceId = device_id.trim();
+  if (cleanDeviceId.length > 100 || hasDangerousContent(cleanDeviceId)) {
+    return res.status(400).json({ error: "Invalid device_id format" });
+  }
 
   let hexPayload;
   let dimValue = null;
   let colorValue = null;
 
   switch (method) {
-    case "setDimming":
-      hexPayload = encodeBrightness(value || 0);
-      dimValue = Math.max(0, Math.min(100, Math.round(value || 0)));
+    case "setDimming": {
+      const num = value === undefined || value === null ? 0 : Number(value);
+      if (!Number.isFinite(num) || num < 0 || num > 100) {
+        return res.status(400).json({ error: "Dimming value must be between 0 and 100" });
+      }
+      hexPayload = encodeBrightness(num);
+      dimValue = Math.round(num);
       break;
-    case "setMaxCurrent":
-      hexPayload = encodeBrightness(value || 100);
-      dimValue = Math.max(0, Math.min(100, Math.round(value || 100)));
+    }
+    case "setMaxCurrent": {
+      const num = value === undefined || value === null ? 100 : Number(value);
+      if (!Number.isFinite(num) || num < 0 || num > 100) {
+        return res.status(400).json({ error: "Max current value must be between 0 and 100" });
+      }
+      hexPayload = encodeBrightness(num);
+      dimValue = Math.round(num);
       break;
+    }
     case "powerOn":
       hexPayload = POWER_ON_HEX;
       dimValue = 100;
@@ -103,7 +105,7 @@ router.post("/control", async (req, res) => {
       dimValue = 0;
       break;
     case "resetDriver":
-      hexPayload = POWER_OFF_HEX; // reset = turn off
+      hexPayload = POWER_OFF_HEX;
       dimValue = 0;
       break;
     case "setWarmLight":
@@ -115,48 +117,66 @@ router.post("/control", async (req, res) => {
       colorValue = "white";
       break;
     default:
-      return res.status(400).json({ error: `Unknown method: ${method}` });
+      return res.status(400).json({ error: "Unsupported control method" });
   }
 
-  // Look up light in DB to determine lightId and online status
   let lightId = null;
-  let lightName = device_id;
+  let lightName = cleanDeviceId;
   let isLightOnline = false;
 
   try {
+    const numericId = parsePositiveInt(cleanDeviceId);
     const [rows] = await pool.query(
-      `SELECT l.id, l.name, l.connection_status, l.gateway_id,
-              g.connection_status AS gateway_connection_status
-       FROM lights l
-       LEFT JOIN gateways g ON l.gateway_id = g.id
-       WHERE l.name = ? OR l.id = ? OR REPLACE(l.name, '-', '') = ? LIMIT 1`,
-      [device_id, device_id, device_id.replace(/-/g, "")]
+      numericId
+        ? `SELECT l.id, l.name, l.installer, l.user_id, l.connection_status, l.gateway_id,
+                  g.connection_status AS gateway_connection_status
+           FROM lights l
+           LEFT JOIN gateways g ON l.gateway_id = g.id
+           WHERE l.name = ? OR l.id = ? OR REPLACE(l.name, '-', '') = ? LIMIT 1`
+        : `SELECT l.id, l.name, l.installer, l.user_id, l.connection_status, l.gateway_id,
+                  g.connection_status AS gateway_connection_status
+           FROM lights l
+           LEFT JOIN gateways g ON l.gateway_id = g.id
+           WHERE l.name = ? OR REPLACE(l.name, '-', '') = ? LIMIT 1`,
+      numericId
+        ? [cleanDeviceId, numericId, cleanDeviceId.replace(/-/g, "")]
+        : [cleanDeviceId, cleanDeviceId.replace(/-/g, "")]
     );
-    if (rows.length > 0) {
-      lightId = rows[0].id;
-      lightName = rows[0].name || device_id;
-      const isGatewayOnline = rows[0].gateway_id ? Boolean(
-        rows[0].gateway_connection_status === 1 ||
-        rows[0].gateway_connection_status === true ||
-        rows[0].gateway_connection_status === 'on' ||
-        rows[0].gateway_connection_status === 'ON' ||
-        rows[0].gateway_connection_status === 'online' ||
-        rows[0].gateway_connection_status === 'Online'
-      ) : true;
-      isLightOnline = isGatewayOnline && Boolean(
-        rows[0].connection_status === 'on' ||
-        rows[0].connection_status === 'ON' ||
-        rows[0].connection_status === 1 ||
-        rows[0].connection_status === true
-      );
+
+    if (rows.length === 0) {
+      return res.status(404).json({ error: "Device not found" });
     }
+
+    if (!canAccessLightRecord(req.user, rows[0])) {
+      return res.status(403).json({ error: "Not authorized to control this device" });
+    }
+
+    lightId = rows[0].id;
+    lightName = rows[0].name || cleanDeviceId;
+    const isGatewayOnline = rows[0].gateway_id
+      ? Boolean(
+          rows[0].gateway_connection_status === 1 ||
+            rows[0].gateway_connection_status === true ||
+            rows[0].gateway_connection_status === "on" ||
+            rows[0].gateway_connection_status === "ON" ||
+            rows[0].gateway_connection_status === "online" ||
+            rows[0].gateway_connection_status === "Online"
+        )
+      : true;
+    isLightOnline =
+      isGatewayOnline &&
+      Boolean(
+        rows[0].connection_status === "on" ||
+          rows[0].connection_status === "ON" ||
+          rows[0].connection_status === 1 ||
+          rows[0].connection_status === true
+      );
   } catch (lookupErr) {
     console.error("DB lookup error for light:", lookupErr.message);
+    return res.status(500).json({ error: "Failed to verify device" });
   }
 
-  // Offline lights CANNOT turn ON or receive brightness!
   if (!isLightOnline && dimValue !== null && dimValue > 0) {
-    console.log(`⚠️ Device ${device_id} is OFFLINE. Cannot turn ON (requested: ${dimValue}%).`);
     if (lightId) {
       try {
         await pool.query(
@@ -167,57 +187,52 @@ router.post("/control", async (req, res) => {
     }
     return res.json({
       ok: true,
-      device_id,
+      device_id: cleanDeviceId,
       method,
       skipped: "device_offline",
       brightness_percent: 0,
       relay_state: "open",
-      message: "Device is offline. Cannot turn ON."
+      message: "Device is offline. Cannot turn ON.",
     });
   }
 
   try {
-    // Send the downlink via ChirpStack API
-    await sendDownlink(device_id, hexPayload, 1);
-    console.log(`✅ Downlink sent: ${device_id} → 0x${hexPayload} (${parseInt(hexPayload, 16)}%)`);
+    await sendDownlink(cleanDeviceId, hexPayload, 1);
 
-    // Immediately persist updated status to DB
     if (lightId) {
       try {
         if (dimValue !== null) {
           const relayState = dimValue > 0 ? "closed" : "open";
-          await pool.query(`
-            INSERT INTO light_status (light_id, brightness_percent, relay_state)
-            VALUES (?, ?, ?)
-            ON DUPLICATE KEY UPDATE
-              brightness_percent = ?,
-              relay_state = ?
-          `, [lightId, dimValue, relayState, dimValue, relayState]);
+          await pool.query(
+            `INSERT INTO light_status (light_id, brightness_percent, relay_state)
+             VALUES (?, ?, ?)
+             ON DUPLICATE KEY UPDATE
+               brightness_percent = ?,
+               relay_state = ?`,
+            [lightId, dimValue, relayState, dimValue, relayState]
+          );
 
-          // Downlinks do NOT indicate connection_status = 'on'! Only uplink telemetry indicates connection.
-          await pool.query(`
-            UPDATE lights
-            SET updated_at = CURRENT_TIMESTAMP
-            WHERE id = ?
-          `, [lightId]);
+          await pool.query(
+            `UPDATE lights SET updated_at = CURRENT_TIMESTAMP WHERE id = ?`,
+            [lightId]
+          );
         }
 
         if (colorValue !== null) {
           const ledMode = colorValue === "warm" ? "yellow" : "white";
-          await pool.query(`
-            INSERT INTO light_status (light_id, led_mode)
-            VALUES (?, ?)
-            ON DUPLICATE KEY UPDATE
-              led_mode = ?
-          `, [lightId, ledMode, ledMode]);
+          await pool.query(
+            `INSERT INTO light_status (light_id, led_mode)
+             VALUES (?, ?)
+             ON DUPLICATE KEY UPDATE led_mode = ?`,
+            [lightId, ledMode, ledMode]
+          );
         }
       } catch (dbErr) {
         console.error("❌ Failed to update light_status in DB:", dbErr.message);
       }
     }
 
-    // Immediately update in-memory telemetryStore
-    const existingTel = getTelemetry(device_id) || {};
+    const existingTel = getTelemetry(cleanDeviceId) || {};
     const newTel = {
       ...existingTel,
       ts: Date.now(),
@@ -230,15 +245,14 @@ router.post("/control", async (req, res) => {
     if (colorValue !== null) {
       newTel.led_mode = colorValue === "warm" ? "yellow" : "white";
     }
-    updateTelemetry(device_id, newTel);
-    if (lightName && lightName !== device_id) {
+    updateTelemetry(cleanDeviceId, newTel);
+    if (lightName && lightName !== cleanDeviceId) {
       updateTelemetry(lightName, newTel);
     }
 
-    // Broadcast real-time event to all connected clients (SSE)
     broadcastEvent({
       type: "LIGHT_STATUS_CHANGED",
-      deviceId: device_id,
+      deviceId: cleanDeviceId,
       lightName,
       lightId,
       brightness_percent: dimValue,
@@ -247,104 +261,86 @@ router.post("/control", async (req, res) => {
       timestamp: Date.now(),
     });
 
-    // Log the action to the database (fire-and-forget)
-    logAction(device_id, method, dimValue, colorValue);
+    logAction(cleanDeviceId, method, dimValue, colorValue);
 
-    // Persist target for retries — brightness commands track brightness,
-    // colour commands track expected led_mode (warm → 'yellow', white → 'white').
     if (method === "setDimming") {
-      const expectedBrightness = Math.max(0, Math.min(100, Math.round(value || 0)));
-      setTargetCommand(device_id, method, expectedBrightness, hexPayload, null);
+      setTargetCommand(cleanDeviceId, method, dimValue, hexPayload, null);
     } else if (method === "powerOn") {
-      setTargetCommand(device_id, method, 100, hexPayload, null);
+      setTargetCommand(cleanDeviceId, method, 100, hexPayload, null);
     } else if (method === "powerOff" || method === "resetDriver") {
-      setTargetCommand(device_id, method, 0, hexPayload, null);
+      setTargetCommand(cleanDeviceId, method, 0, hexPayload, null);
     } else if (method === "setWarmLight") {
-      // led_mode reports 'yellow' when warm is active
-      setTargetCommand(device_id, method, null, hexPayload, "yellow");
+      setTargetCommand(cleanDeviceId, method, null, hexPayload, "yellow");
     } else if (method === "setWhiteLight") {
-      setTargetCommand(device_id, method, null, hexPayload, "white");
+      setTargetCommand(cleanDeviceId, method, null, hexPayload, "white");
     }
 
     res.json({
       ok: true,
-      device_id,
+      device_id: cleanDeviceId,
       method,
       hex: hexPayload,
       brightness_percent: dimValue,
       relay_state: dimValue !== null ? (dimValue > 0 ? "closed" : "open") : undefined,
     });
   } catch (err) {
-    console.error(`❌ Downlink error for ${device_id}:`, err.response?.data || err.message);
+    console.error(`❌ Downlink error for ${cleanDeviceId}:`, err.response?.data || err.message);
     res.status(500).json({
       ok: false,
-      error: err.response?.data?.message || err.message,
+      error: "Failed to dispatch control command",
     });
   }
 });
 
 /**
  * POST /smartlight/set-delay
- * Broadcast a DELAY command to all lights.
- * Body: { delaySeconds: number }
  */
 router.post("/set-delay", authenticate, async (req, res) => {
-  const { delaySeconds } = req.body;
-  
+  const { delaySeconds } = req.body || {};
+
   const seconds = Number(delaySeconds);
-  if (!seconds || seconds < 20) { 
-    return res.status(400).json({ error: "Invalid delay. Must be at least 20 seconds." });
+  if (!Number.isFinite(seconds) || !Number.isInteger(seconds) || seconds < 20 || seconds > 6553) {
+    return res.status(400).json({ error: "Invalid delay. Must be an integer between 20 and 6553 seconds." });
   }
 
   try {
     const value = seconds * 10;
-    
-    // Convert to 4-character hex (2 bytes big endian)
-    const hexPayload = value.toString(16).padStart(4, '0').toUpperCase();
+    const hexPayload = value.toString(16).padStart(4, "0").toUpperCase();
 
-    // Find the main organization ID
-    const mainUserId = req.user.parent_id === null ? req.user.id : req.user.parent_id;
+    const mainUserId = getOrgUserId(req.user);
     let query = "SELECT name FROM lights WHERE name IS NOT NULL AND name != ''";
     const values = [];
 
-    if (req.user.role === 'user') {
+    if (req.user.role === "user") {
       query += " AND user_id = ?";
       values.push(mainUserId);
-    } else if (req.user.role === 'installer') {
+    } else if (req.user.role === "installer") {
       query += " AND installer = ?";
       values.push(req.user.id);
     }
 
-    // Fetch lights
     const [lights] = await pool.query(query, values);
 
     if (lights.length === 0) {
       return res.status(400).json({ error: "No lights found to broadcast to." });
     }
 
-    console.log(`🌐 Broadcasting DELAY command (Hex: ${hexPayload} for delay value ${value}) to ${lights.length} lights...`);
-
-    // Process in the background so API responds quickly
     (async () => {
       for (let i = 0; i < lights.length; i++) {
         const deviceId = lights[i].name;
         try {
           await sendDownlink(deviceId, hexPayload, 1);
-          console.log(`   -> Sent DELAY to ${deviceId}`);
         } catch (err) {
           console.error(`   -> Failed to send DELAY to ${deviceId}:`, err.message);
         }
-        
-        // Wait 500ms between lights to prevent ChirpStack rate limiting
-        await new Promise(resolve => setTimeout(resolve, 500));
+        await new Promise((resolve) => setTimeout(resolve, 500));
       }
-      console.log(`✅ Broadcast of DELAY command completed.`);
     })();
 
     res.json({
       ok: true,
       message: `Broadcasting delay value ${value} (Hex: ${hexPayload}) to ${lights.length} lights.`,
-      hex: hexPayload
+      hex: hexPayload,
     });
   } catch (err) {
     console.error("❌ Set-Delay broadcast error:", err.message);
@@ -352,46 +348,61 @@ router.post("/set-delay", authenticate, async (req, res) => {
   }
 });
 
-// ── Color State Endpoints ────────────────────────────────────────────────────
+// ── Color State Endpoints (Authenticated & Scoped) ───────────────────────────
 
-/**
- * GET /smartlight/color-state
- * Returns the last-known color temperature for ALL devices.
- */
-router.get("/color-state", async (req, res) => {
+router.get("/color-state", authenticate, async (req, res) => {
   try {
-    const [rows] = await pool.query(`
-      SELECT l.name AS device_id, a.color, a.created_at AS ts 
+    let query = `
+      SELECT l.name AS device_id, a.color, a.created_at AS ts
       FROM light_action_logs a
       JOIN lights l ON l.id = a.light_id
       WHERE a.color IS NOT NULL
-    `);
-    
+    `;
+    const values = [];
+
+    if (req.user.role === "user") {
+      query += " AND l.user_id = ?";
+      values.push(getOrgUserId(req.user));
+    } else if (req.user.role === "installer") {
+      query += " AND l.installer = ?";
+      values.push(req.user.id);
+    }
+
+    const [rows] = await pool.query(query, values);
+
     const result = {};
-    rows.forEach(r => {
+    rows.forEach((r) => {
       result[r.device_id] = { device_id: r.device_id, color: r.color, ts: new Date(r.ts).getTime() };
     });
     res.json(result);
   } catch (err) {
-    console.error("Failed to fetch color state:", err);
+    console.error("Failed to fetch color state:", err.message);
     res.status(500).json({ error: "Failed to fetch colors" });
   }
 });
 
-/**
- * GET /smartlight/:deviceId/color-state
- * Returns the last-known color temperature for a specific device.
- */
-router.get("/:deviceId/color-state", async (req, res) => {
-  const { deviceId } = req.params;
+router.get("/:deviceId/color-state", authenticate, async (req, res) => {
+  const deviceId = String(req.params.deviceId || "").trim();
+  if (!deviceId || deviceId.length > 100 || hasDangerousContent(deviceId)) {
+    return res.status(400).json({ error: "Invalid device ID" });
+  }
+
   try {
-    const [rows] = await pool.query(`
-      SELECT a.color, a.created_at AS ts 
-      FROM light_action_logs a
-      JOIN lights l ON l.id = a.light_id
-      WHERE l.name = ? AND a.color IS NOT NULL
-      ORDER BY a.created_at DESC LIMIT 1
-    `, [deviceId]);
+    const [lightRows] = await pool.query("SELECT id, installer, user_id FROM lights WHERE name = ? LIMIT 1", [deviceId]);
+    if (lightRows.length === 0) {
+      return res.status(404).json({ error: "Device not found" });
+    }
+    if (!canAccessLightRecord(req.user, lightRows[0])) {
+      return res.status(403).json({ error: "Not authorized to access this device" });
+    }
+
+    const [rows] = await pool.query(
+      `SELECT a.color, a.created_at AS ts
+       FROM light_action_logs a
+       WHERE a.light_id = ? AND a.color IS NOT NULL
+       ORDER BY a.created_at DESC LIMIT 1`,
+      [lightRows[0].id]
+    );
 
     if (rows.length === 0) {
       return res.json({ device_id: deviceId, color: "white", ts: null });
@@ -400,10 +411,10 @@ router.get("/:deviceId/color-state", async (req, res) => {
     res.json({
       device_id: deviceId,
       color: rows[0].color,
-      ts: new Date(rows[0].ts).getTime()
+      ts: new Date(rows[0].ts).getTime(),
     });
   } catch (err) {
-    console.error(`Failed to fetch color for ${deviceId}:`, err);
+    console.error(`Failed to fetch color for ${deviceId}:`, err.message);
     res.status(500).json({ error: "Failed to fetch color" });
   }
 });

@@ -1,93 +1,103 @@
 /**
- * QR Code Routes — CRUD for qr table.
+ * QR Code Routes — Authenticated QR scan provisioning with strict validation
+ * and organization/installer ownership enforcement.
  */
 
 const express = require("express");
 const pool = require("../config/db");
+const { authenticate } = require("../middleware/auth");
+const {
+  validateLightInput,
+  sanitizeString,
+  parsePositiveInt,
+  getOrgUserId,
+  canAccessLightRecord,
+} = require("../utils/security");
 
 const router = express.Router();
 
+router.use(authenticate);
+
 // ── POST /api/qr/scan ────────────────────────────────────────────────────────
-// Phone submits scanned QR data with installer info + GPS coordinates.
-//
-// Body:
-//   qr_code      — the QR string scanned from the physical label
-//   latitude      — GPS lat from the phone
-//   longitude     — GPS lng from the phone
-//   installer_id  — user id of the installer performing the scan
-//   pole_number   — (optional) pole number entered by installer
-//   name          — (optional) human-readable light name
-//   gateway       — (optional) gateway identifier
-//   user_id       — (optional) owner user id
-//   light_id      — (optional) specific light id
 
 router.post("/scan", async (req, res) => {
-  const { qr_code, latitude, longitude, installer_id, pole_number, name: requestName, gateway, user_id, light_id } = req.body;
+  const { qr_code, latitude, longitude, installer_id, pole_number, name: requestName, gateway, light_id } = req.body || {};
 
-  if (!qr_code) {
+  if (!qr_code || typeof qr_code !== "string") {
     return res.status(400).json({ error: "qr_code is required" });
   }
   if (latitude == null || longitude == null) {
     return res.status(400).json({ error: "latitude and longitude are required" });
   }
-  if (!installer_id) {
-    return res.status(400).json({ error: "installer_id is required" });
+  if (light_id !== undefined && light_id !== null && !parsePositiveInt(light_id)) {
+    return res.status(400).json({ error: "light_id must be a positive integer" });
   }
+
+  // Parse QR Code format if it matches {serialnumber:xxx,name:yyy}
+  let fullString = qr_code;
+  if (requestName && typeof requestName === "string") {
+    fullString += "," + requestName;
+  }
+
+  const serialMatch = fullString.match(/serialnumber\s*:\s*([^,.\}]+)/i);
+  const nameMatch = fullString.match(/name\s*:\s*([^,.\}]+)/i);
+
+  const parsedSerialNumber = serialMatch ? serialMatch[1].trim() : qr_code.trim();
+  const parsedName = nameMatch ? nameMatch[1].trim() : (typeof requestName === "string" ? requestName.trim() : null);
+
+  const validation = validateLightInput({
+    name: parsedName,
+    serial_number: parsedSerialNumber,
+    pole_number,
+    latitude,
+    longitude,
+    gateway_id: gateway,
+  });
+
+  if (!validation.valid) {
+    return res.status(400).json({
+      error: validation.errors[0],
+      errors: validation.errors,
+    });
+  }
+
+  const effectiveInstallerId =
+    req.user.role === "superadmin" && parsePositiveInt(installer_id)
+      ? parsePositiveInt(installer_id)
+      : req.user.id;
+  const resolvedUserId = getOrgUserId(req.user);
+  const sanitizedName = parsedName ? sanitizeString(parsedName).toLowerCase() : null;
+  const cleanGatewayId = gateway ? parsePositiveInt(gateway) : null;
+  const cleanPoleNumber = pole_number ? String(pole_number).trim() : null;
 
   const connection = await pool.getConnection();
   try {
     await connection.beginTransaction();
 
-    // find installer to determine user_id
-    const [userRows] = await connection.query("SELECT id, parent_id FROM users WHERE id = ?", [installer_id]);
-    let resolved_user_id = null;
-    if (userRows.length > 0) {
-      resolved_user_id = userRows[0].parent_id ? userRows[0].parent_id : userRows[0].id;
-    }
-
-    // Parse QR Code format if it matches {serialnumber:xxx,name:yyy} or similar
-    // Combine them just in case the client app split the string by comma
-    // before sending, which would result in qr_code="{SerialNumber:xxx" 
-    // and name="Name:yyy}"
-    let fullString = qr_code;
-    if (requestName) {
-      fullString += ',' + requestName;
-    }
-
-    const serialMatch = fullString.match(/serialnumber\s*:\s*([^,.\}]+)/i);
-    const nameMatch = fullString.match(/name\s*:\s*([^,.\}]+)/i);
-    
-    if (serialMatch) {
-      parsedSerialNumber = serialMatch[1].trim();
-    }
-    if (nameMatch) {
-      parsedName = nameMatch[1].trim();
-    }
-
-    // 1. Check if the light already exists using parsedSerialNumber
     const [lightRows] = await connection.query(
-      "SELECT id, serial_number FROM lights WHERE serial_number = ?",
+      "SELECT id, serial_number, installer, user_id FROM lights WHERE serial_number = ?",
       [parsedSerialNumber]
     );
 
     if (lightRows.length === 0) {
-      // 1a. Light not found, create a new light
+      const parsedLightId = light_id ? parsePositiveInt(light_id) : null;
       let insertQuery, insertValues;
-      if (light_id) {
+
+      if (parsedLightId) {
         insertQuery = `
           INSERT INTO lights (id, name, serial_number, pole_number, latitude, longitude, installer, user_id, gateway_id)
           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
         `;
         insertValues = [
-          light_id,
-          parsedName || null,
-          parsedSerialNumber, 
-          pole_number || "0000",
-          latitude,
-          longitude,
-          installer_id,
-          resolved_user_id || 1,
-          gateway || null
+          parsedLightId,
+          sanitizedName,
+          parsedSerialNumber,
+          cleanPoleNumber || "0000",
+          Number(latitude),
+          Number(longitude),
+          effectiveInstallerId,
+          resolvedUserId,
+          cleanGatewayId,
         ];
       } else {
         insertQuery = `
@@ -95,75 +105,66 @@ router.post("/scan", async (req, res) => {
           VALUES (?, ?, ?, ?, ?, ?, ?, ?)
         `;
         insertValues = [
-          parsedName || null,
-          parsedSerialNumber, 
-          pole_number || "0000",
-          latitude,
-          longitude,
-          installer_id,
-          resolved_user_id || 1,
-          gateway || null
+          sanitizedName,
+          parsedSerialNumber,
+          cleanPoleNumber || "0000",
+          Number(latitude),
+          Number(longitude),
+          effectiveInstallerId,
+          resolvedUserId,
+          cleanGatewayId,
         ];
       }
 
       const [lightResult] = await connection.query(insertQuery, insertValues);
-      const newLightId = light_id || lightResult.insertId;
+      const newLightId = parsedLightId || lightResult.insertId;
 
       await connection.commit();
       return res.status(201).json({ message: "Light automatically created", light_id: newLightId });
     }
 
-    // 2. Light exists, update it with installer info + GPS
-    const existingLightId = lightRows[0].id;
+    // Light exists — verify ownership before updating
+    const existingLight = lightRows[0];
+    if (!canAccessLightRecord(req.user, existingLight)) {
+      await connection.rollback();
+      return res.status(403).json({ error: "Not authorized to update this light" });
+    }
+
     const updateFields = [
       "latitude = ?",
       "longitude = ?",
       "installer = ?",
       "updated_at = CURRENT_TIMESTAMP",
     ];
-    const updateValues = [latitude, longitude, installer_id];
+    const updateValues = [Number(latitude), Number(longitude), effectiveInstallerId];
 
-    if (pole_number) {
-      updateFields.push(`pole_number = ?`);
-      updateValues.push(pole_number);
+    if (cleanPoleNumber) {
+      updateFields.push("pole_number = ?");
+      updateValues.push(cleanPoleNumber);
     }
-    if (parsedName) {
-      updateFields.push(`name = ?`);
-      updateValues.push(parsedName);
+    if (sanitizedName) {
+      updateFields.push("name = ?");
+      updateValues.push(sanitizedName);
     }
-    
-    // Add user_id
-    if (resolved_user_id !== null) {
-      updateFields.push(`user_id = ?`);
-      updateValues.push(resolved_user_id);
+    if (cleanGatewayId) {
+      updateFields.push("gateway_id = ?");
+      updateValues.push(cleanGatewayId);
     }
 
-    // Add gateway_id
-    if (gateway) {
-      updateFields.push(`gateway_id = ?`);
-      updateValues.push(gateway);
-    }
+    updateValues.push(existingLight.id);
 
-    updateValues.push(existingLightId);
-
-    const [lightResult] = await connection.query(`
-      UPDATE lights
-      SET ${updateFields.join(", ")}
-      WHERE id = ?
-    `, updateValues);
-
-    if (lightResult.affectedRows === 0) {
-      await connection.rollback();
-      return res.status(404).json({ error: "Linked light not found in database" });
-    }
+    await connection.query(
+      `UPDATE lights SET ${updateFields.join(", ")} WHERE id = ?`,
+      updateValues
+    );
 
     await connection.commit();
 
-    const [updatedLightRows] = await connection.query("SELECT * FROM lights WHERE id = ?", [existingLightId]);
+    const [updatedLightRows] = await connection.query("SELECT * FROM lights WHERE id = ?", [existingLight.id]);
     res.json({
       ok: true,
       message: "Light updated successfully via QR scan",
-      light: updatedLightRows[0]
+      light: updatedLightRows[0],
     });
   } catch (err) {
     await connection.rollback();

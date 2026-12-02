@@ -1,12 +1,18 @@
 /**
- * Gateway Routes (DB-backed) — Full CRUD for gateways table.
- * Replaces direct ChirpStack gateway fetching.
+ * Gateway Routes (DB-backed) — Full CRUD for gateways table
+ * with strict input validation and organization authorization.
  */
 
 const express = require("express");
 const pool = require("../config/db");
-const { authenticate, authorize } = require("../middleware/auth");
-const { validateGatewayInput, sanitizeString } = require("../utils/security");
+const { authenticate } = require("../middleware/auth");
+const {
+  validateGatewayInput,
+  sanitizeString,
+  parsePositiveInt,
+  getOrgUserId,
+  canAccessGatewayRecord,
+} = require("../utils/security");
 
 const router = express.Router();
 
@@ -24,21 +30,16 @@ router.get("/", async (req, res) => {
     `;
     const values = [];
 
-    if (req.user.role !== 'superadmin') {
-      // Find the main organization ID (the Main User)
-      const mainUserId = req.user.parent_id === null ? req.user.id : req.user.parent_id;
-      
-      // Gateway is visible if it was installed by the Main User, 
-      // or if it was installed by any user whose parent is the Main User (like an installer or subuser)
-      query += ` WHERE g.installed_by = ? OR u.parent_id = ?`;
-      values.push(mainUserId, mainUserId);
+    if (req.user.role !== "superadmin") {
+      const mainUserId = getOrgUserId(req.user);
+      query += " WHERE g.installed_by = ? OR u.parent_id = ? OR g.installed_by = ?";
+      values.push(mainUserId, mainUserId, req.user.id);
     }
 
-    query += ` ORDER BY g.id`;
+    query += " ORDER BY g.id";
 
     const [rows] = await pool.query(query, values);
 
-    // Format for frontend compatibility
     const formatted = rows.map((gw) => ({
       id: String(gw.id),
       eui: gw.eui,
@@ -54,7 +55,7 @@ router.get("/", async (req, res) => {
       installedByName: gw.installed_by_name || "",
       createdAt: gw.created_at,
       updatedAt: gw.updated_at,
-      connectedLights: 0, // TODO: compute from lights table
+      connectedLights: 0,
       onlineLights: 0,
       faults: 0,
       signal: -70,
@@ -72,17 +73,31 @@ router.get("/", async (req, res) => {
 // ── GET /api/gateways/:id ────────────────────────────────────────────────────
 
 router.get("/:id", async (req, res) => {
+  const gwId = parsePositiveInt(req.params.id);
+  if (!gwId) {
+    return res.status(400).json({ error: "Invalid gateway ID" });
+  }
+
   try {
     const [rows] = await pool.query(
-      "SELECT * FROM gateways WHERE id = ?",
-      [req.params.id]
+      `SELECT g.*, u.parent_id AS installer_parent_id
+       FROM gateways g
+       LEFT JOIN users u ON u.id = g.installed_by
+       WHERE g.id = ?`,
+      [gwId]
     );
 
     if (rows.length === 0) {
       return res.status(404).json({ error: "Gateway not found" });
     }
 
-    res.json(rows[0]);
+    const row = rows[0];
+    if (!canAccessGatewayRecord(req.user, row)) {
+      return res.status(403).json({ error: "Not authorized to access this gateway" });
+    }
+
+    const { installer_parent_id, ...safeRow } = row;
+    res.json(safeRow);
   } catch (err) {
     console.error("❌ Get gateway error:", err.message);
     res.status(500).json({ error: "Failed to get gateway" });
@@ -92,7 +107,7 @@ router.get("/:id", async (req, res) => {
 // ── POST /api/gateways ──────────────────────────────────────────────────────
 
 router.post("/", async (req, res) => {
-  const { eui, name, description, region, latitude, longitude, installed_by } = req.body;
+  const { eui, name, description, region, latitude, longitude, installed_by } = req.body || {};
 
   if (!eui || !name) {
     return res.status(400).json({ error: "eui and name are required" });
@@ -104,18 +119,24 @@ router.post("/", async (req, res) => {
   }
 
   try {
-    const [result] = await pool.query(`
-      INSERT INTO gateways (eui, name, description, region, latitude, longitude, installed_by)
-      VALUES (?, ?, ?, ?, ?, ?, ?)
-    `, [
-      String(eui).trim(),
-      sanitizeString(name),
-      description ? sanitizeString(description) : null,
-      region ? sanitizeString(region) : null,
-      latitude ? Number(latitude) : 0.0,
-      longitude ? Number(longitude) : 0.0,
-      installed_by ? Number(installed_by) : null,
-    ]);
+    const installerId =
+      req.user.role === "superadmin" && parsePositiveInt(installed_by)
+        ? parsePositiveInt(installed_by)
+        : req.user.id;
+
+    const [result] = await pool.query(
+      `INSERT INTO gateways (eui, name, description, region, latitude, longitude, installed_by)
+       VALUES (?, ?, ?, ?, ?, ?, ?)`,
+      [
+        String(eui).trim(),
+        sanitizeString(name),
+        description ? sanitizeString(description) : null,
+        region ? sanitizeString(region) : null,
+        latitude !== undefined && latitude !== null ? Number(latitude) : 0.0,
+        longitude !== undefined && longitude !== null ? Number(longitude) : 0.0,
+        installerId,
+      ]
+    );
 
     const [newGw] = await pool.query("SELECT * FROM gateways WHERE id = ?", [result.insertId]);
     res.status(201).json(newGw[0]);
@@ -131,45 +152,68 @@ router.post("/", async (req, res) => {
 // ── PUT /api/gateways/:id ───────────────────────────────────────────────────
 
 router.put("/:id", async (req, res) => {
-  const { eui, name, description, region, connection_status, latitude, longitude, last_seen } = req.body;
+  const gwId = parsePositiveInt(req.params.id);
+  if (!gwId) {
+    return res.status(400).json({ error: "Invalid gateway ID" });
+  }
+
+  const { eui, name, description, region, connection_status, latitude, longitude, last_seen } = req.body || {};
 
   const validation = validateGatewayInput({ eui, name, description, region, latitude, longitude });
   if (!validation.valid) {
     return res.status(400).json({ error: validation.errors[0], errors: validation.errors });
   }
 
+  if (connection_status !== undefined && typeof connection_status !== "boolean") {
+    return res.status(400).json({ error: "connection_status must be a boolean" });
+  }
+
+  if (last_seen !== undefined && last_seen !== null && Number.isNaN(Date.parse(String(last_seen)))) {
+    return res.status(400).json({ error: "last_seen must be a valid timestamp" });
+  }
+
   try {
+    const [existingRows] = await pool.query(
+      `SELECT g.id, g.installed_by, u.parent_id AS installer_parent_id
+       FROM gateways g
+       LEFT JOIN users u ON u.id = g.installed_by
+       WHERE g.id = ?`,
+      [gwId]
+    );
+    if (existingRows.length === 0) {
+      return res.status(404).json({ error: "Gateway not found" });
+    }
+    if (!canAccessGatewayRecord(req.user, existingRows[0])) {
+      return res.status(403).json({ error: "Not authorized to update this gateway" });
+    }
+
     const fields = [];
     const values = [];
 
-    if (eui !== undefined) { fields.push(`eui = ?`); values.push(String(eui).trim()); }
-    if (name !== undefined) { fields.push(`name = ?`); values.push(sanitizeString(name)); }
-    if (description !== undefined) { fields.push(`description = ?`); values.push(description ? sanitizeString(description) : null); }
-    if (region !== undefined) { fields.push(`region = ?`); values.push(region ? sanitizeString(region) : null); }
-    if (connection_status !== undefined) { fields.push(`connection_status = ?`); values.push(Boolean(connection_status)); }
-    if (latitude !== undefined) { fields.push(`latitude = ?`); values.push(Number(latitude)); }
-    if (longitude !== undefined) { fields.push(`longitude = ?`); values.push(Number(longitude)); }
-    if (last_seen !== undefined) { fields.push(`last_seen = ?`); values.push(last_seen); }
+    if (eui !== undefined) { fields.push("eui = ?"); values.push(String(eui).trim()); }
+    if (name !== undefined) { fields.push("name = ?"); values.push(sanitizeString(name)); }
+    if (description !== undefined) { fields.push("description = ?"); values.push(description ? sanitizeString(description) : null); }
+    if (region !== undefined) { fields.push("region = ?"); values.push(region ? sanitizeString(region) : null); }
+    if (connection_status !== undefined) { fields.push("connection_status = ?"); values.push(Boolean(connection_status)); }
+    if (latitude !== undefined) { fields.push("latitude = ?"); values.push(Number(latitude)); }
+    if (longitude !== undefined) { fields.push("longitude = ?"); values.push(Number(longitude)); }
+    if (last_seen !== undefined) { fields.push("last_seen = ?"); values.push(last_seen ? new Date(last_seen) : null); }
 
     if (fields.length === 0) {
       return res.status(400).json({ error: "No fields to update" });
     }
 
-    fields.push(`updated_at = CURRENT_TIMESTAMP`);
-    values.push(req.params.id);
+    fields.push("updated_at = CURRENT_TIMESTAMP");
+    values.push(gwId);
 
-    const [result] = await pool.query(
-      `UPDATE gateways SET ${fields.join(", ")} WHERE id = ?`,
-      values
-    );
+    await pool.query(`UPDATE gateways SET ${fields.join(", ")} WHERE id = ?`, values);
 
-    if (result.affectedRows === 0) {
-      return res.status(404).json({ error: "Gateway not found" });
-    }
-
-    const [updatedGw] = await pool.query("SELECT * FROM gateways WHERE id = ?", [req.params.id]);
+    const [updatedGw] = await pool.query("SELECT * FROM gateways WHERE id = ?", [gwId]);
     res.json(updatedGw[0]);
   } catch (err) {
+    if (err.code === "ER_DUP_ENTRY" || err.errno === 1062) {
+      return res.status(409).json({ error: "Gateway EUI already exists" });
+    }
     console.error("❌ Update gateway error:", err.message);
     res.status(500).json({ error: "Failed to update gateway" });
   }
@@ -178,18 +222,29 @@ router.put("/:id", async (req, res) => {
 // ── DELETE /api/gateways/:id ─────────────────────────────────────────────────
 
 router.delete("/:id", async (req, res) => {
+  const gwId = parsePositiveInt(req.params.id);
+  if (!gwId) {
+    return res.status(400).json({ error: "Invalid gateway ID" });
+  }
+
   try {
     const [rows] = await pool.query(
-      "SELECT id, eui, name FROM gateways WHERE id = ?",
-      [req.params.id]
+      `SELECT g.id, g.eui, g.name, g.installed_by, u.parent_id AS installer_parent_id
+       FROM gateways g
+       LEFT JOIN users u ON u.id = g.installed_by
+       WHERE g.id = ?`,
+      [gwId]
     );
 
     if (rows.length === 0) {
       return res.status(404).json({ error: "Gateway not found" });
     }
+    if (!canAccessGatewayRecord(req.user, rows[0])) {
+      return res.status(403).json({ error: "Not authorized to delete this gateway" });
+    }
 
-    await pool.query("DELETE FROM gateways WHERE id = ?", [req.params.id]);
-    res.json({ ok: true, deleted: rows[0] });
+    await pool.query("DELETE FROM gateways WHERE id = ?", [gwId]);
+    res.json({ ok: true, deleted: { id: rows[0].id, eui: rows[0].eui, name: rows[0].name } });
   } catch (err) {
     console.error("❌ Delete gateway error:", err.message);
     res.status(500).json({ error: "Failed to delete gateway" });

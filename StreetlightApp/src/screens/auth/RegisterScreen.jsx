@@ -81,13 +81,13 @@ export const RegisterScreen = () => {
     if (!password) {
       newErrors.password = t('passwordRequired') || 'Required';
     } else if (
-      password.length < 8 ||
+      password.length < 12 ||
       !/[A-Z]/.test(password) ||
       !/[a-z]/.test(password) ||
       !/[0-9]/.test(password) ||
       !/[!@#$%^&*()_+\-=\[\]{};':"\\|,.<>\/?`~]/.test(password)
     ) {
-      newErrors.password = 'Min 8 chars with upper, lower, number & special char';
+      newErrors.password = 'Min 12 chars with upper, lower, number & special char';
     }
 
     if (!confirmPassword) {
@@ -114,14 +114,12 @@ export const RegisterScreen = () => {
 
     setLoading(true);
     
-    // Map account type to backend role
-    let roleForBackend = 'installer';
-    if (accountType === 'New Client Organization') {
-      roleForBackend = 'superadmin';
-    } else if (accountType === 'Join Existing Client Team') {
-      roleForBackend = 'user';
-    } else {
+    // Map account type to allowed self-registration backend role
+    let roleForBackend = 'user';
+    if (accountType === 'Installer') {
       roleForBackend = 'installer';
+    } else {
+      roleForBackend = 'user';
     }
     
     try {
@@ -233,8 +231,10 @@ export const RegisterScreen = () => {
               label={t('passwordStar') || 'PASSWORD *'}
               value={password}
               onChangeText={setPassword}
-              placeholder={t('passwordPlaceholder') || 'Password'}
+              placeholder={t('passwordPlaceholder') || 'Password (min 12 chars)'}
               secureTextEntry
+              autoComplete="new-password"
+              textContentType="newPassword"
               iconName="lock-closed-outline"
               error={errors.password}
             />
@@ -245,6 +245,8 @@ export const RegisterScreen = () => {
               onChangeText={setConfirmPassword}
               placeholder={t('confirmPasswordPlaceholder') || 'Confirm password'}
               secureTextEntry
+              autoComplete="new-password"
+              textContentType="newPassword"
               iconName="lock-closed-outline"
               error={errors.confirmPassword}
             />

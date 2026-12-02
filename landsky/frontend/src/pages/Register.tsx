@@ -1,8 +1,9 @@
 import { SERVER_IP } from '../config/endpoints';
 import React, { useState } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
-import { Eye, EyeOff, Lock, User, AlertCircle, Mail, Phone, UserCircle} from 'lucide-react';
+import { Eye, EyeOff, Lock, User, AlertCircle, Mail, Phone, UserCircle } from 'lucide-react';
 import { useAppStore } from '../store/useAppStore';
+import { validatePasswordStrength } from '../utils/security';
 
 export function Register({ onGoToLogin }: { onGoToLogin: () => void }) {
   const register = useAppStore((s) => s.register);
@@ -15,7 +16,7 @@ export function Register({ onGoToLogin }: { onGoToLogin: () => void }) {
     phone: '',
     password: '',
     confirm_password: '',
-    registration_type: 'new_client', // new_client, sub_user, installer
+    registration_type: 'new_client',
     parent_email: ''
   });
 
@@ -30,8 +31,6 @@ export function Register({ onGoToLogin }: { onGoToLogin: () => void }) {
   const [step, setStep]         = useState<1 | 2>(1);
   const [otp, setOtp]           = useState('');
   const [otpError, setOtpError] = useState('');
-  
-  
 
   const handleChange = (e: React.ChangeEvent<HTMLInputElement | HTMLSelectElement>) => {
     setForm(prev => ({ ...prev, [e.target.name]: e.target.value }));
@@ -41,11 +40,9 @@ export function Register({ onGoToLogin }: { onGoToLogin: () => void }) {
     e.preventDefault();
     setError('');
     setLoading(true);
-  
-    // Optional artificial delay for animation
+
     await new Promise((r) => setTimeout(r, 600));
 
-    // Simple email validation
     if (!form.email.includes('@')) {
       setError('Please enter a valid email address.');
       setShake(true);
@@ -55,21 +52,15 @@ export function Register({ onGoToLogin }: { onGoToLogin: () => void }) {
     }
 
     // Strong password validation (Finding 012)
-    if (
-      form.password.length < 8 ||
-      !/[A-Z]/.test(form.password) ||
-      !/[a-z]/.test(form.password) ||
-      !/[0-9]/.test(form.password) ||
-      !/[!@#$%^&*()_+\-=\[\]{};':"\\|,.<>\/?`~]/.test(form.password)
-    ) {
-      setError('Password must be at least 8 characters and contain uppercase, lowercase, a number, and a special character.');
+    const passCheck = validatePasswordStrength(form.password);
+    if (!passCheck.valid) {
+      setError(passCheck.message || 'Password does not meet complexity requirements.');
       setShake(true);
       setTimeout(() => setShake(false), 600);
       setLoading(false);
       return;
     }
 
-    // Password match validation
     if (form.password !== form.confirm_password) {
       setError('Passwords do not match.');
       setShake(true);
@@ -82,7 +73,7 @@ export function Register({ onGoToLogin }: { onGoToLogin: () => void }) {
       const res = await fetch(`${SERVER_IP}/api/auth/send-otp`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ email: form.email })
+        body: JSON.stringify({ email: form.email, type: 'register' })
       });
       const data = await res.json();
       if (!res.ok) {
@@ -107,14 +98,13 @@ export function Register({ onGoToLogin }: { onGoToLogin: () => void }) {
       const verifyRes = await fetch(`${SERVER_IP}/api/auth/verify-otp`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ email: form.email, otp })
+        body: JSON.stringify({ email: form.email, otp, type: 'register' })
       });
       const verifyData = await verifyRes.json();
       if (!verifyRes.ok) {
         throw new Error(verifyData.error || 'Invalid OTP');
       }
 
-      // OTP verified, now register
       const role = form.registration_type === 'installer' ? 'installer' : 'user';
       const parent_email = form.registration_type === 'new_client' ? '' : form.parent_email;
 
@@ -144,7 +134,7 @@ export function Register({ onGoToLogin }: { onGoToLogin: () => void }) {
             </div>
             <h1 className="text-2xl font-bold tracking-wide text-glow mb-4">Request Sent!</h1>
             <p className="text-[var(--text-secondary)] mb-8">
-              {form.registration_type === 'new_client' 
+              {form.registration_type === 'new_client'
                 ? 'Your registration has been sent to our Superadmins for approval. You will be notified once activated.'
                 : 'Your request has been sent to the Primary Client for approval. You can log in once they approve it.'}
             </p>
@@ -175,7 +165,7 @@ export function Register({ onGoToLogin }: { onGoToLogin: () => void }) {
           >
             <div className="glass-panel rounded-2xl border glowing-border p-8 shadow-2xl relative overflow-hidden group">
               <div className="absolute inset-0 bg-gradient-to-br from-primary/5 to-transparent opacity-0 group-hover:opacity-100 transition-opacity duration-500 pointer-events-none" />
-              
+
               <div className="text-center mb-8 relative">
                 <div className="w-16 h-16 bg-primary/10 rounded-full flex items-center justify-center mx-auto mb-4 border border-primary/20">
                   <User className="w-8 h-8 text-primary" />
@@ -201,6 +191,7 @@ export function Register({ onGoToLogin }: { onGoToLogin: () => void }) {
                       value={form.first_name}
                       onChange={handleChange}
                       placeholder="First Name"
+                      autoComplete="given-name"
                       className="w-full px-4 py-2.5 rounded-xl bg-black/5 dark:bg-white/5 border border-[var(--panel-border)] focus:border-primary focus:outline-none text-sm text-[var(--text-primary)] placeholder-[var(--text-secondary)] transition-colors"
                     />
                   </div>
@@ -212,6 +203,7 @@ export function Register({ onGoToLogin }: { onGoToLogin: () => void }) {
                       value={form.last_name}
                       onChange={handleChange}
                       placeholder="Last Name"
+                      autoComplete="family-name"
                       className="w-full px-4 py-2.5 rounded-xl bg-black/5 dark:bg-white/5 border border-[var(--panel-border)] focus:border-primary focus:outline-none text-sm text-[var(--text-primary)] placeholder-[var(--text-secondary)] transition-colors"
                     />
                   </div>
@@ -228,6 +220,7 @@ export function Register({ onGoToLogin }: { onGoToLogin: () => void }) {
                       onChange={handleChange}
                       placeholder="Email Address"
                       required
+                      autoComplete="email"
                       className="w-full pl-11 pr-4 py-2.5 rounded-xl bg-black/5 dark:bg-white/5 border border-[var(--panel-border)] focus:border-primary focus:outline-none text-sm text-[var(--text-primary)] placeholder-[var(--text-secondary)] transition-colors"
                     />
                   </div>
@@ -244,6 +237,7 @@ export function Register({ onGoToLogin }: { onGoToLogin: () => void }) {
                         value={form.username}
                         onChange={handleChange}
                         placeholder="Username"
+                        autoComplete="username"
                         className="w-full pl-10 pr-3 py-2.5 rounded-xl bg-black/5 dark:bg-white/5 border border-[var(--panel-border)] focus:border-primary focus:outline-none text-sm text-[var(--text-primary)] placeholder-[var(--text-secondary)] transition-colors"
                       />
                     </div>
@@ -258,6 +252,7 @@ export function Register({ onGoToLogin }: { onGoToLogin: () => void }) {
                         value={form.phone}
                         onChange={handleChange}
                         placeholder="Phone Number"
+                        autoComplete="tel"
                         className="w-full pl-10 pr-3 py-2.5 rounded-xl bg-black/5 dark:bg-white/5 border border-[var(--panel-border)] focus:border-primary focus:outline-none text-sm text-[var(--text-primary)] placeholder-[var(--text-secondary)] transition-colors"
                       />
                     </div>
@@ -273,9 +268,9 @@ export function Register({ onGoToLogin }: { onGoToLogin: () => void }) {
                       type={showPass ? 'text' : 'password'}
                       value={form.password}
                       onChange={handleChange}
-                      placeholder="Create a strong password (min 8 chars)"
+                      placeholder="Create a strong password (min 12 chars)"
                       required
-                      autoComplete="off"
+                      autoComplete="new-password"
                       className="w-full pl-11 pr-12 py-2.5 rounded-xl bg-black/5 dark:bg-white/5 border border-[var(--panel-border)] focus:border-primary focus:outline-none text-sm text-[var(--text-primary)] placeholder-[var(--text-secondary)] transition-colors"
                     />
                     <button
@@ -288,7 +283,7 @@ export function Register({ onGoToLogin }: { onGoToLogin: () => void }) {
                     </button>
                   </div>
                   <p className="text-[10px] text-[var(--text-secondary)] mt-1">
-                    Min 8 characters with uppercase, lowercase, number & special character.
+                    Min 12 characters with uppercase, lowercase, number &amp; special character.
                   </p>
                 </div>
 
@@ -303,7 +298,7 @@ export function Register({ onGoToLogin }: { onGoToLogin: () => void }) {
                       onChange={handleChange}
                       placeholder="Confirm your password"
                       required
-                      autoComplete="off"
+                      autoComplete="new-password"
                       className="w-full pl-11 pr-12 py-2.5 rounded-xl bg-black/5 dark:bg-white/5 border border-[var(--panel-border)] focus:border-primary focus:outline-none text-sm text-[var(--text-primary)] placeholder-[var(--text-secondary)] transition-colors"
                     />
                     <button
@@ -416,7 +411,8 @@ export function Register({ onGoToLogin }: { onGoToLogin: () => void }) {
                     type="text"
                     required
                     maxLength={6}
-                    autoComplete="off"
+                    autoComplete="one-time-code"
+                    inputMode="numeric"
                     value={otp}
                     onChange={(e) => setOtp(e.target.value)}
                     placeholder="Enter 6-digit code"
@@ -447,4 +443,3 @@ export function Register({ onGoToLogin }: { onGoToLogin: () => void }) {
     </div>
   );
 }
-

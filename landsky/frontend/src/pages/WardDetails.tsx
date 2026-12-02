@@ -6,6 +6,7 @@ import {
 import { useAppStore } from '../store/useAppStore';
 import { ttsCommands } from '../services/ttsDownlink';
 import { fetchNodeRedTelemetry, tlv } from '../services/nodeRedTelemetry';
+import { escapeHtml } from '../utils/security';
 
 // ─────────────────────────────────────────────────────────────────
 // Embedded map – CartoDB tiles matching CityMap theme
@@ -76,12 +77,12 @@ function WardMap({ devices, wardName }: { devices: any[]; wardName: string }) {
 
         const popupContent = `
           <div style="font-family: sans-serif; padding: 4px; color: #333;">
-            <strong style="font-size: 14px; color: #111;">${dev.name}</strong><br/>
-            <span style="font-size: 12px; color: #666; display: block; margin-top: 2px; margin-bottom: 4px;">${dev.address}</span>
+            <strong style="font-size: 14px; color: #111;">${escapeHtml(dev.name)}</strong><br/>
+            <span style="font-size: 12px; color: #666; display: block; margin-top: 2px; margin-bottom: 4px;">${escapeHtml(dev.address)}</span>
             <div style="font-size: 12px; border-top: 1px solid #eee; pt-2; margin-top: 4px;">
-              Status: <span style="color: ${isOnline ? '#16a34a' : '#dc2626'}; font-weight: bold;">${dev.status.toUpperCase()}</span><br/>
-              Brightness: <strong>${dev.brightness}%</strong><br/>
-              Power: <strong>${dev.power} W</strong>
+              Status: <span style="color: ${isOnline ? '#16a34a' : '#dc2626'}; font-weight: bold;">${escapeHtml(dev.status.toUpperCase())}</span><br/>
+              Brightness: <strong>${escapeHtml(dev.brightness)}%</strong><br/>
+              Power: <strong>${escapeHtml(dev.power)} W</strong>
             </div>
           </div>
         `;

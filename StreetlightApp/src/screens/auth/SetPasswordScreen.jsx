@@ -38,7 +38,7 @@ const SetPasswordScreen = () => {
     }
 
     if (
-      password.length < 8 ||
+      password.length < 12 ||
       !/[A-Z]/.test(password) ||
       !/[a-z]/.test(password) ||
       !/[0-9]/.test(password) ||
@@ -46,7 +46,7 @@ const SetPasswordScreen = () => {
     ) {
       Alert.alert(
         t('error') || 'Warning',
-        'Password must be at least 8 characters and include uppercase, lowercase, a number, and a special character.'
+        'Password must be at least 12 characters and include uppercase, lowercase, a number, and a special character.'
       );
       return;
     }
@@ -96,15 +96,17 @@ const SetPasswordScreen = () => {
               label={t('newPasswordLabel') || 'NEW PASSWORD'}
               value={password}
               onChangeText={setPassword}
-              placeholder={t('enterNewPasswordPlaceholder') || 'Enter new password'}
+              placeholder={t('enterNewPasswordPlaceholder') || 'Enter new password (min 12 chars)'}
               secureTextEntry
+              autoComplete="new-password"
+              textContentType="newPassword"
               iconName="lock-closed"
               editable={!isSubmitting}
               style={{ marginBottom: 0 }}
             />
             
             <Text style={{ ...Typography.caption, color: colors.textMuted, marginTop: 0, marginBottom: Spacing.sm }}>
-              {t('passwordMinCharsHint') || '(Password must be at least 8 characters with uppercase, lowercase, number & special character)'}
+              {t('passwordMinCharsHint') || '(Password must be at least 12 characters with uppercase, lowercase, number & special character)'}
             </Text>
             
             <CustomInput
@@ -113,6 +115,8 @@ const SetPasswordScreen = () => {
               onChangeText={setConfirmPassword}
               placeholder={t('confirmNewPasswordPlaceholder') || 'Confirm new password'}
               secureTextEntry
+              autoComplete="new-password"
+              textContentType="newPassword"
               iconName="lock-closed"
               editable={!isSubmitting}
               style={{ marginTop: Spacing.lg }}

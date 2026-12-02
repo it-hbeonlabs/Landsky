@@ -5,6 +5,7 @@ import {
 } from 'lucide-react';
 import { useAppStore } from '../store/useAppStore';
 import { ttsCommands } from '../services/ttsDownlink';
+import { escapeHtml } from '../utils/security';
 
 // ─────────────────────────────────────────────────────────────────
 // Inline mini map using Leaflet (loaded from CDN to avoid deps)
@@ -34,7 +35,7 @@ function NagarpalikaMap({ lat, lng, name }: { lat: number; lng: number; name: st
       iconSize: [14, 14],
       iconAnchor: [7, 7],
     });
-    L.marker([centerLat, centerLng], { icon }).addTo(map).bindPopup(name).openPopup();
+    L.marker([centerLat, centerLng], { icon }).addTo(map).bindPopup(escapeHtml(name)).openPopup();
 
     return () => { map.remove(); mapInstanceRef.current = null; };
   // eslint-disable-next-line react-hooks/exhaustive-deps

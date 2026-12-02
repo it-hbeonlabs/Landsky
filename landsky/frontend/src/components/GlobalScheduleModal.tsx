@@ -3,6 +3,7 @@ import { motion, AnimatePresence } from 'framer-motion';
 import { X, CalendarClock, CheckCircle, AlertCircle } from 'lucide-react';
 import { DAY_LABELS } from './lightsData/types';
 import { ENDPOINTS } from '../config/endpoints';
+import { fetchWithAuth } from '../utils/api';
 import type { Device } from '../store/types';
 
 interface GlobalScheduleModalProps {
@@ -76,7 +77,7 @@ export function GlobalScheduleModal({ isOpen, onClose, devices }: GlobalSchedule
           is_active: true
         };
 
-        const res = await fetch(`${ENDPOINTS.backend.base}/api/schedules`, {
+        const res = await fetchWithAuth(`${ENDPOINTS.backend.base}/api/schedules`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify(payload)
@@ -119,7 +120,6 @@ export function GlobalScheduleModal({ isOpen, onClose, devices }: GlobalSchedule
             onClick={(e) => e.stopPropagation()}
             className="glass-panel w-full max-w-lg rounded-2xl border glowing-border shadow-2xl overflow-hidden"
           >
-            {/* Header */}
             <div className="flex items-center justify-between p-5 border-b border-[var(--panel-border)] bg-[var(--bg-color)]/30">
               <div className="flex items-center gap-3 text-primary">
                 <CalendarClock className="w-5 h-5" />
@@ -130,13 +130,11 @@ export function GlobalScheduleModal({ isOpen, onClose, devices }: GlobalSchedule
               </button>
             </div>
 
-            {/* Form */}
             <form onSubmit={handleSubmit} className="p-6 space-y-6">
               <p className="text-sm text-[var(--text-secondary)]">
                 This schedule will be applied to all <strong>{devices.length}</strong> registered lights.
               </p>
 
-              {/* Time pickers */}
               <div className="grid grid-cols-2 gap-4">
                 {[
                   { label: 'Switch ON at', val: onTime, set: setOnTime },
@@ -155,7 +153,6 @@ export function GlobalScheduleModal({ isOpen, onClose, devices }: GlobalSchedule
                 ))}
               </div>
 
-              {/* Repeat type */}
               <div>
                 <label className="block text-xs font-bold text-[var(--text-secondary)] uppercase tracking-widest mb-2">Repeat</label>
                 <div className="flex gap-2">
@@ -175,7 +172,6 @@ export function GlobalScheduleModal({ isOpen, onClose, devices }: GlobalSchedule
                 </div>
               </div>
 
-              {/* Day picker — custom only */}
               {repeat === 'custom' && (
                 <div>
                   <label className="block text-xs font-bold text-[var(--text-secondary)] uppercase tracking-widest mb-2">Days</label>
@@ -197,13 +193,12 @@ export function GlobalScheduleModal({ isOpen, onClose, devices }: GlobalSchedule
                 </div>
               )}
 
-              {/* Brightness Slider */}
               <div>
                 <div className="flex justify-between items-center mb-2">
                   <label className="block text-xs font-bold text-[var(--text-secondary)] uppercase tracking-widest">Brightness</label>
                   <span className="text-xs font-bold text-primary">{brightness}%</span>
                 </div>
-                <input 
+                <input
                   type="range" min="0" max="100" step="5"
                   value={brightness}
                   disabled={status === 'sending'}
@@ -212,7 +207,6 @@ export function GlobalScheduleModal({ isOpen, onClose, devices }: GlobalSchedule
                 />
               </div>
 
-              {/* Status messages */}
               {status === 'sending' && (
                 <div className="flex items-center justify-center gap-2 text-sm text-[var(--text-secondary)]">
                   <span className="w-4 h-4 rounded-full border-2 border-primary border-t-transparent animate-spin" />
@@ -230,7 +224,6 @@ export function GlobalScheduleModal({ isOpen, onClose, devices }: GlobalSchedule
                 </div>
               )}
 
-              {/* Actions */}
               <div className="flex gap-3 pt-2">
                 <button type="button" onClick={handleClose} disabled={status === 'sending'}
                   className="flex-1 py-2.5 rounded-xl border border-[var(--panel-border)] text-sm font-bold text-[var(--text-secondary)] hover:bg-black/5 dark:hover:bg-white/5 transition-colors disabled:opacity-50">

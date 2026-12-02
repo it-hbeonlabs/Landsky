@@ -3,8 +3,7 @@ import { useState } from 'react';
 import { motion } from 'framer-motion';
 import { Eye, EyeOff, Lock, User, AlertCircle } from 'lucide-react';
 import { useAppStore } from '../store/useAppStore';
-
-
+import { validatePasswordStrength } from '../utils/security';
 
 export function Login({ onGoToRegister }: { onGoToRegister?: () => void }) {
   const login = useAppStore((s) => s.login);
@@ -23,14 +22,11 @@ export function Login({ onGoToRegister }: { onGoToRegister?: () => void }) {
   const [newPassword, setNewPassword] = useState('');
   const [resetSuccess, setResetSuccess] = useState(false);
 
-  
-
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setError('');
     setLoading(true);
-  
-    // Optional artificial delay for animation
+
     await new Promise((r) => setTimeout(r, 600));
 
     try {
@@ -74,14 +70,9 @@ export function Login({ onGoToRegister }: { onGoToRegister?: () => void }) {
     setError('');
 
     // Strong password validation (Finding 012)
-    if (
-      newPassword.length < 8 ||
-      !/[A-Z]/.test(newPassword) ||
-      !/[a-z]/.test(newPassword) ||
-      !/[0-9]/.test(newPassword) ||
-      !/[!@#$%^&*()_+\-=\[\]{};':"\\|,.<>\/?`~]/.test(newPassword)
-    ) {
-      setError('Password must be at least 8 characters and include uppercase, lowercase, a number, and a special character.');
+    const passCheck = validatePasswordStrength(newPassword);
+    if (!passCheck.valid) {
+      setError(passCheck.message || 'Invalid password.');
       setShake(true);
       setTimeout(() => setShake(false), 600);
       return;
@@ -155,7 +146,7 @@ export function Login({ onGoToRegister }: { onGoToRegister?: () => void }) {
               <motion.div
                 initial={{ opacity: 0, y: -6 }}
                 animate={{ opacity: 1, y: 0 }}
-                className="flex items-center gap-2 text-error text-sm bg-error/10 border border-error/30 rounded-xl px-4 py-3"
+                className="flex items-center gap-2 text-error text-sm bg-error/10 border border-error/30 rounded-xl px-4 py-3 mb-4"
               >
                 <AlertCircle className="w-4 h-4 shrink-0" />
                 {error}
@@ -166,7 +157,7 @@ export function Login({ onGoToRegister }: { onGoToRegister?: () => void }) {
               <motion.div
                 initial={{ opacity: 0, y: -6 }}
                 animate={{ opacity: 1, y: 0 }}
-                className="flex items-center gap-2 text-green-400 text-sm bg-green-400/10 border border-green-400/30 rounded-xl px-4 py-3"
+                className="flex items-center gap-2 text-green-400 text-sm bg-green-400/10 border border-green-400/30 rounded-xl px-4 py-3 mb-4"
               >
                 <AlertCircle className="w-4 h-4 shrink-0" />
                 Password reset successfully. Redirecting...
@@ -188,7 +179,7 @@ export function Login({ onGoToRegister }: { onGoToRegister?: () => void }) {
                       onChange={(e) => setUsername(e.target.value)}
                       placeholder="Enter username or email"
                       required
-                      autoComplete="off"
+                      autoComplete="username"
                       className="w-full pl-11 pr-4 py-3 rounded-xl bg-black/5 dark:bg-white/5 border border-[var(--panel-border)] focus:border-primary focus:outline-none text-sm text-[var(--text-primary)] placeholder-[var(--text-secondary)] transition-colors"
                     />
                   </div>
@@ -212,7 +203,7 @@ export function Login({ onGoToRegister }: { onGoToRegister?: () => void }) {
                       onChange={(e) => setPassword(e.target.value)}
                       placeholder="Enter password"
                       required
-                      autoComplete="off"
+                      autoComplete="current-password"
                       className="w-full pl-11 pr-12 py-3 rounded-xl bg-black/5 dark:bg-white/5 border border-[var(--panel-border)] focus:border-primary focus:outline-none text-sm text-[var(--text-primary)] placeholder-[var(--text-secondary)] transition-colors"
                     />
                     <button
@@ -259,12 +250,12 @@ export function Login({ onGoToRegister }: { onGoToRegister?: () => void }) {
                       onChange={(e) => setResetEmail(e.target.value)}
                       placeholder="name@example.com"
                       required
-                      autoComplete="off"
+                      autoComplete="email"
                       className="w-full pl-11 pr-4 py-3 rounded-xl bg-black/5 dark:bg-white/5 border border-[var(--panel-border)] focus:border-primary focus:outline-none text-sm text-[var(--text-primary)] placeholder-[var(--text-secondary)] transition-colors"
                     />
                   </div>
                 </div>
-                
+
                 <button
                   type="submit"
                   disabled={loading}
@@ -290,7 +281,8 @@ export function Login({ onGoToRegister }: { onGoToRegister?: () => void }) {
                     type="text"
                     required
                     maxLength={6}
-                    autoComplete="off"
+                    autoComplete="one-time-code"
+                    inputMode="numeric"
                     value={resetOtp}
                     onChange={(e) => setResetOtp(e.target.value)}
                     placeholder="6-digit code"
@@ -307,9 +299,9 @@ export function Login({ onGoToRegister }: { onGoToRegister?: () => void }) {
                       type={showPass ? 'text' : 'password'}
                       value={newPassword}
                       onChange={(e) => setNewPassword(e.target.value)}
-                      placeholder="New password (min 8 chars, 1 upper, 1 lower, 1 digit, 1 special)"
+                      placeholder="New password (min 12 chars, upper, lower, digit, special)"
                       required
-                      autoComplete="off"
+                      autoComplete="new-password"
                       className="w-full pl-11 pr-12 py-3 rounded-xl bg-black/5 dark:bg-white/5 border border-[var(--panel-border)] focus:border-primary focus:outline-none text-sm text-[var(--text-primary)] placeholder-[var(--text-secondary)] transition-colors"
                     />
                     <button
@@ -322,10 +314,10 @@ export function Login({ onGoToRegister }: { onGoToRegister?: () => void }) {
                     </button>
                   </div>
                   <p className="text-[10px] text-[var(--text-secondary)] mt-1.5">
-                    Must be at least 8 characters with uppercase, lowercase, number, and special character.
+                    Must be at least 12 characters with uppercase, lowercase, number, and special character.
                   </p>
                 </div>
-                
+
                 <button
                   type="submit"
                   disabled={loading}
@@ -350,7 +342,7 @@ export function Login({ onGoToRegister }: { onGoToRegister?: () => void }) {
               </button>
             </div>
           )}
-         
+
         </div>
       </motion.div>
     </div>

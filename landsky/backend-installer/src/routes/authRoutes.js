@@ -1,11 +1,10 @@
 /**
- * Auth Routes — register, login, refresh, logout, me, terminate-sessions
- * Converted for MySQL (using mysql2/promise)
+ * Auth Routes — register, login, refresh, logout, me, sessions, OTP lifecycle
  *
  * Implements security hardening for:
  * - CWE-307: Account Takeover via OTP Brute Force (Finding 001)
  * - CWE-307: Authentication Bypass via Brute Force (Finding 002)
- * - CWE-307: Insufficient Protection Against Email OTP Verification (Finding 003)
+ * - CWE-307: OTP Bypass on Registration (Finding 003)
  * - CWE-521: Weak Password Policy (Finding 012)
  * - CWE-613: Concurrent Sessions Management (Finding 013)
  */
@@ -16,14 +15,24 @@ const jwt = require("jsonwebtoken");
 const crypto = require("crypto");
 const nodemailer = require("nodemailer");
 const pool = require("../config/db");
-const { authenticate } = require("../middleware/auth");
+const { authenticate, JWT_SECRET } = require("../middleware/auth");
+const { issueSseTicket } = require("../services/eventService");
 const {
+  logSecurityEvent,
+  BCRYPT_SALT_ROUNDS,
+  DUMMY_BCRYPT_HASH,
   validatePassword,
+  generateOtpCode,
+  hashOtp,
+  verifyOtpHash,
   getClientIp,
+  checkRateLimitBucket,
   loginLimiter,
   sendOtpLimiter,
   verifyOtpLimiter,
   resetPasswordLimiter,
+  registerLimiter,
+  refreshLimiter,
   checkLoginLockout,
   recordFailedLogin,
   clearLoginLockout,
@@ -40,23 +49,24 @@ const router = express.Router();
 const transporter = nodemailer.createTransport({
   host: process.env.SMTP_HOST || "smtp.gmail.com",
   port: parseInt(process.env.SMTP_PORT || "587", 10),
-  secure: false, // true for 465, false for 587
+  secure: parseInt(process.env.SMTP_PORT || "587", 10) === 465,
   auth: {
     user: process.env.SMTP_USER,
     pass: process.env.SMTP_PASS,
   },
   tls: {
-    rejectUnauthorized: false, // allows self-signed certs
+    rejectUnauthorized: process.env.SMTP_REJECT_UNAUTHORIZED !== "false",
   },
 });
 
-const JWT_SECRET = process.env.JWT_SECRET || "landskysecret";
 const ACCESS_TOKEN_EXPIRY = "1h";
 const REFRESH_TOKEN_EXPIRY_DAYS = 30;
-const SALT_ROUNDS = 10;
+const OTP_EXPIRY_MS = 5 * 60 * 1000; // 5 minutes (Finding 001)
+const OTP_RESEND_COOLDOWN_MS = 30 * 1000; // 30 seconds between resends
+const MAX_OTP_RESENDS = 5;
+const MAX_OTP_VERIFY_ATTEMPTS = 5;
 const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
-
-// ── Helpers ──────────────────────────────────────────────────────────────────
+const ALLOWED_SELF_REGISTER_ROLES = new Set(["user", "installer"]);
 
 function generateAccessToken(user, sessionId) {
   return jwt.sign(
@@ -64,11 +74,11 @@ function generateAccessToken(user, sessionId) {
       id: user.id,
       email: user.email,
       role: user.role,
-      parent_id: user.parent_id,
-      sessionId: sessionId || null,
+      parent_id: user.parent_id ?? null,
+      sessionId,
     },
     JWT_SECRET,
-    { expiresIn: ACCESS_TOKEN_EXPIRY }
+    { expiresIn: ACCESS_TOKEN_EXPIRY, algorithm: "HS256" }
   );
 }
 
@@ -76,56 +86,111 @@ function generateRefreshToken() {
   return crypto.randomBytes(64).toString("hex");
 }
 
-// ── POST /api/auth/send-otp ──────────────────────────────────────────────────
+function sleep(ms) {
+  return ms > 0 ? new Promise((resolve) => setTimeout(resolve, ms)) : Promise.resolve();
+}
+
+// ── POST /api/auth/send-otp (Findings 001 & 003) ───────────────────────────────
 
 router.post("/send-otp", sendOtpLimiter, async (req, res) => {
-  const { email, type = "register" } = req.body;
+  const { email, type = "register" } = req.body || {};
   if (!email || typeof email !== "string" || !EMAIL_REGEX.test(email.trim()) || email.length > 255) {
     return res.status(400).json({ error: "A valid email address is required" });
-  }
-
-  const normalizedEmail = email.trim().toLowerCase();
-  const ip = getClientIp(req);
-
-  // Check if locked out due to prior failed OTP attempts
-  const lockout = checkOtpLockout(normalizedEmail, ip);
-  if (lockout.isLocked) {
-    return res.status(429).json({
-      error: `Too many failed attempts. Temporary lockout active. Please try again after ${lockout.remainingSec} seconds.`
-    });
   }
 
   if (type !== "register" && type !== "reset_password") {
     return res.status(400).json({ error: "Invalid OTP type parameter" });
   }
 
-  try {
-    const [existingUsers] = await pool.query("SELECT id FROM users WHERE email = ?", [normalizedEmail]);
+  const normalizedEmail = email.trim().toLowerCase();
+  const ip = getClientIp(req);
 
-    if (type === "register") {
-      if (existingUsers.length > 0) return res.status(409).json({ error: "Email already registered" });
-    } else if (type === "reset_password") {
-      if (existingUsers.length === 0) return res.status(404).json({ error: "No account found with this email" });
+  const lockout = await checkOtpLockout(normalizedEmail, ip);
+  if (lockout.isLocked) {
+    return res.status(429).json({
+      error: `Too many failed attempts. Temporary lockout active. Please try again after ${lockout.remainingSec} seconds.`,
+    });
+  }
+
+  try {
+    // Enforce uniform resend cooldown & burst cap across BOTH existing and non-existing emails (prevents reset_password enumeration)
+    const cooldownStatus = await checkRateLimitBucket(
+      `otp-resend-cd:${type}:${normalizedEmail}`,
+      OTP_RESEND_COOLDOWN_MS,
+      1
+    );
+    if (cooldownStatus.limited) {
+      return res.status(429).json({
+        error: "Please wait before requesting another OTP.",
+      });
     }
 
-    // Generate 6-digit cryptographically secure OTP
-    const otp = crypto.randomInt(100000, 999999).toString();
-    const expiresAt = new Date(Date.now() + 10 * 60 * 1000); // 10 minutes
+    const [existingUsers] = await pool.query("SELECT id FROM users WHERE email = ?", [normalizedEmail]);
 
-    // Upsert into email_verifications
-    await pool.query(
-      `INSERT INTO email_verifications (email, otp, expires_at, is_verified) 
-       VALUES (?, ?, ?, FALSE)
-       ON DUPLICATE KEY UPDATE otp = VALUES(otp), expires_at = VALUES(expires_at), is_verified = FALSE`,
-      [normalizedEmail, otp, expiresAt]
+    if (type === "register" && existingUsers.length > 0) {
+      return res.status(409).json({ error: "Email already registered" });
+    }
+
+    // Check resend cooldown and cap
+    const [existingChallenges] = await pool.query(
+      "SELECT resend_count, last_sent_at, expires_at FROM email_verifications WHERE email = ? AND purpose = ?",
+      [normalizedEmail, type]
     );
 
-    // Send email
+    let nextResendCount = 1;
+    if (existingChallenges.length > 0) {
+      const prev = existingChallenges[0];
+      const lastSentMs = prev.last_sent_at ? new Date(prev.last_sent_at).getTime() : 0;
+      const nowMs = Date.now();
+
+      if (nowMs - lastSentMs < OTP_RESEND_COOLDOWN_MS) {
+        return res.status(429).json({
+          error: "Please wait before requesting another OTP.",
+        });
+      }
+
+      const prevExpiresMs = prev.expires_at ? new Date(prev.expires_at).getTime() : 0;
+      if (prevExpiresMs > nowMs) {
+        nextResendCount = (prev.resend_count || 0) + 1;
+        if (nextResendCount > MAX_OTP_RESENDS) {
+          logSecurityEvent("OTP_RESEND_LIMIT_EXCEEDED", { email: normalizedEmail, purpose: type, ip });
+          return res.status(429).json({
+            error: "Maximum OTP resend limit reached. Please try again later.",
+          });
+        }
+      }
+    }
+
+    // For reset_password when email does not exist, avoid revealing account existence (Finding 001)
+    if (type === "reset_password" && existingUsers.length === 0) {
+      return res.json({
+        message: "If an account exists for this email, an OTP has been sent.",
+      });
+    }
+
+    const otp = generateOtpCode();
+    const otpHash = hashOtp(normalizedEmail, type, otp);
+    const expiresAt = new Date(Date.now() + OTP_EXPIRY_MS);
+
+    await pool.query(
+      `INSERT INTO email_verifications (email, purpose, otp, expires_at, is_verified, attempt_count, resend_count, last_sent_at)
+       VALUES (?, ?, ?, ?, FALSE, 0, ?, CURRENT_TIMESTAMP)
+       ON DUPLICATE KEY UPDATE
+         otp = VALUES(otp),
+         expires_at = VALUES(expires_at),
+         is_verified = FALSE,
+         attempt_count = 0,
+         resend_count = ?,
+         last_sent_at = CURRENT_TIMESTAMP`,
+      [normalizedEmail, type, otpHash, expiresAt, nextResendCount, nextResendCount]
+    );
+
     if (process.env.SMTP_USER) {
       const subject = type === "reset_password" ? "Your Password Reset OTP" : "Your Registration OTP";
-      const text = type === "reset_password" 
-        ? `Your OTP to reset your password is: ${otp}\nIt will expire in 10 minutes.`
-        : `Your OTP for registration is: ${otp}\nIt will expire in 10 minutes.`;
+      const text =
+        type === "reset_password"
+          ? `Your OTP to reset your password is: ${otp}\nIt will expire in 5 minutes.`
+          : `Your OTP for registration is: ${otp}\nIt will expire in 5 minutes.`;
 
       await transporter.sendMail({
         from: `"SmartLight - HBeon Labs" <${process.env.SMTP_USER}>`,
@@ -133,8 +198,14 @@ router.post("/send-otp", sendOtpLimiter, async (req, res) => {
         subject,
         text,
       });
-    } else {
-      console.log(`\n\n[DEV] OTP for ${normalizedEmail}: ${otp}\n\n`);
+    } else if (process.env.NODE_ENV !== "production") {
+      console.log(`[DEV] OTP generated for ${normalizedEmail} (${type}): ${otp}`);
+    }
+
+    if (type === "reset_password") {
+      return res.json({
+        message: "If an account exists for this email, an OTP has been sent.",
+      });
     }
 
     res.json({ message: "OTP sent successfully" });
@@ -144,71 +215,110 @@ router.post("/send-otp", sendOtpLimiter, async (req, res) => {
   }
 });
 
-// ── POST /api/auth/verify-otp (Finding 003 Remediation) ─────────────────────────
+// ── POST /api/auth/verify-otp (Findings 001 & 003) ─────────────────────────────
 
 router.post("/verify-otp", verifyOtpLimiter, async (req, res) => {
-  const { email, otp } = req.body;
+  const { email, otp, type = "register" } = req.body || {};
   if (!email || typeof email !== "string" || !EMAIL_REGEX.test(email.trim())) {
     return res.status(400).json({ error: "A valid email is required" });
   }
   if (!otp || !/^[0-9]{6}$/.test(String(otp).trim())) {
     return res.status(400).json({ error: "A valid 6-digit OTP code is required" });
   }
+  if (type !== "register" && type !== "reset_password") {
+    return res.status(400).json({ error: "Invalid OTP type parameter" });
+  }
 
   const normalizedEmail = email.trim().toLowerCase();
   const cleanOtp = String(otp).trim();
   const ip = getClientIp(req);
 
-  // Check brute force lockout
-  const lockout = checkOtpLockout(normalizedEmail, ip);
+  const lockout = await checkOtpLockout(normalizedEmail, ip);
   if (lockout.isLocked) {
     return res.status(429).json({
-      error: `Maximum verification attempts exceeded. Account temporarily locked. Please wait ${lockout.remainingSec} seconds.`
+      error: `Maximum verification attempts exceeded. Temporarily locked. Please wait ${lockout.remainingSec} seconds.`,
     });
   }
 
+  let connection;
   try {
-    const [rows] = await pool.query("SELECT * FROM email_verifications WHERE email = ?", [normalizedEmail]);
+    connection = await pool.getConnection();
+    await connection.beginTransaction();
+
+    const [rows] = await connection.query(
+      "SELECT email, purpose, otp, expires_at, attempt_count, is_verified FROM email_verifications WHERE email = ? AND purpose = ? FOR UPDATE",
+      [normalizedEmail, type]
+    );
+
     if (rows.length === 0) {
-      return res.status(404).json({ error: "No pending OTP verification found for this email" });
+      const tracker = await recordFailedOtp(normalizedEmail, ip);
+      await connection.commit();
+      if (tracker.isLocked) {
+        return res.status(429).json({ error: "Maximum OTP verification attempts exceeded. Please try again later." });
+      }
+      return res.status(400).json({ error: "Invalid or expired OTP." });
     }
 
     const record = rows[0];
     if (new Date() > new Date(record.expires_at)) {
-      await pool.query("DELETE FROM email_verifications WHERE email = ?", [normalizedEmail]);
-      return res.status(400).json({ error: "OTP has expired. Please request a new one." });
+      await connection.query("DELETE FROM email_verifications WHERE email = ? AND purpose = ?", [normalizedEmail, type]);
+      await connection.commit();
+      return res.status(400).json({ error: "Invalid or expired OTP." });
     }
 
-    // Verify OTP code
-    if (record.otp !== cleanOtp) {
-      const tracker = recordFailedOtp(normalizedEmail, ip);
-      if (tracker.isLocked) {
-        // Invalidate the OTP immediately after max failed attempts (Finding 003)
-        await pool.query("DELETE FROM email_verifications WHERE email = ?", [normalizedEmail]);
-        return res.status(429).json({
-          error: "Maximum OTP verification attempts exceeded. This OTP has been invalidated for security. Please request a new OTP."
-        });
-      }
-      return res.status(400).json({
-        error: `Invalid OTP. ${tracker.attemptsRemaining} attempts remaining before OTP invalidation.`
+    if (record.attempt_count >= MAX_OTP_VERIFY_ATTEMPTS) {
+      await connection.query("DELETE FROM email_verifications WHERE email = ? AND purpose = ?", [normalizedEmail, type]);
+      await recordFailedOtp(normalizedEmail, ip);
+      await connection.commit();
+      logSecurityEvent("OTP_CHALLENGE_INVALIDATED", { email: normalizedEmail, purpose: type, ip });
+      return res.status(429).json({
+        error: "Maximum OTP verification attempts exceeded. Please request a new OTP.",
       });
     }
 
-    // Success: Clear lockout and mark verified
-    clearOtpLockout(normalizedEmail, ip);
-    await pool.query("UPDATE email_verifications SET is_verified = TRUE WHERE email = ?", [normalizedEmail]);
+    const isMatch = verifyOtpHash(normalizedEmail, type, cleanOtp, record.otp);
+    if (!isMatch) {
+      const nextAttempts = (record.attempt_count || 0) + 1;
+      const tracker = await recordFailedOtp(normalizedEmail, ip);
+
+      if (nextAttempts >= MAX_OTP_VERIFY_ATTEMPTS || tracker.isLocked) {
+        await connection.query("DELETE FROM email_verifications WHERE email = ? AND purpose = ?", [normalizedEmail, type]);
+        await connection.commit();
+        logSecurityEvent("OTP_CHALLENGE_INVALIDATED", { email: normalizedEmail, purpose: type, ip, attempts: nextAttempts });
+        return res.status(429).json({
+          error: "Maximum OTP verification attempts exceeded. This OTP has been invalidated. Please request a new OTP.",
+        });
+      }
+
+      await connection.query(
+        "UPDATE email_verifications SET attempt_count = ? WHERE email = ? AND purpose = ?",
+        [nextAttempts, normalizedEmail, type]
+      );
+      await connection.commit();
+      return res.status(400).json({ error: "Invalid or expired OTP." });
+    }
+
+    await clearOtpLockout(normalizedEmail, ip);
+    await connection.query(
+      "UPDATE email_verifications SET is_verified = TRUE WHERE email = ? AND purpose = ?",
+      [normalizedEmail, type]
+    );
+    await connection.commit();
 
     res.json({ message: "Email verified successfully" });
   } catch (err) {
+    if (connection) await connection.rollback().catch(() => {});
     console.error("❌ Verify OTP error:", err.message);
     res.status(500).json({ error: "Failed to verify OTP" });
+  } finally {
+    if (connection) connection.release();
   }
 });
 
-// ── POST /api/auth/reset-password (Findings 001 & 012 Remediation) ─────────────
+// ── POST /api/auth/reset-password (Findings 001, 012 & 013) ───────────────────
 
 router.post("/reset-password", resetPasswordLimiter, async (req, res) => {
-  const { email, otp, new_password } = req.body;
+  const { email, otp, new_password } = req.body || {};
   if (!email || typeof email !== "string" || !EMAIL_REGEX.test(email.trim())) {
     return res.status(400).json({ error: "A valid email is required" });
   }
@@ -219,149 +329,206 @@ router.post("/reset-password", resetPasswordLimiter, async (req, res) => {
     return res.status(400).json({ error: "New password is required" });
   }
 
-  // Enforce strong password policy (Finding 012)
-  const passCheck = validatePassword(new_password);
-  if (!passCheck.valid) {
-    return res.status(400).json({ error: passCheck.message });
-  }
-
   const normalizedEmail = email.trim().toLowerCase();
   const cleanOtp = String(otp).trim();
   const ip = getClientIp(req);
 
-  // Check brute force lockout (Finding 001)
-  const lockout = checkOtpLockout(normalizedEmail, ip);
+  const passCheck = validatePassword(new_password, { email: normalizedEmail });
+  if (!passCheck.valid) {
+    return res.status(400).json({ error: passCheck.message });
+  }
+
+  const lockout = await checkOtpLockout(normalizedEmail, ip);
   if (lockout.isLocked) {
     return res.status(429).json({
-      error: `Maximum reset attempts exceeded. Temporarily locked for security. Please wait ${lockout.remainingSec} seconds.`
+      error: `Maximum reset attempts exceeded. Temporarily locked. Please wait ${lockout.remainingSec} seconds.`,
     });
   }
 
+  let connection;
   try {
-    // 1. Verify OTP
-    const [rows] = await pool.query("SELECT * FROM email_verifications WHERE email = ?", [normalizedEmail]);
+    connection = await pool.getConnection();
+    await connection.beginTransaction();
+
+    const [rows] = await connection.query(
+      "SELECT email, purpose, otp, expires_at, attempt_count FROM email_verifications WHERE email = ? AND purpose = 'reset_password' FOR UPDATE",
+      [normalizedEmail]
+    );
+
     if (rows.length === 0) {
-      return res.status(404).json({ error: "No password reset request found for this email" });
+      const tracker = await recordFailedOtp(normalizedEmail, ip);
+      await connection.commit();
+      if (tracker.isLocked) {
+        return res.status(429).json({ error: "Maximum OTP attempts exceeded. Please try again later." });
+      }
+      return res.status(400).json({ error: "Invalid or expired OTP." });
     }
 
     const record = rows[0];
     if (new Date() > new Date(record.expires_at)) {
-      await pool.query("DELETE FROM email_verifications WHERE email = ?", [normalizedEmail]);
-      return res.status(400).json({ error: "OTP has expired. Please request a new one." });
+      await connection.query("DELETE FROM email_verifications WHERE email = ? AND purpose = 'reset_password'", [normalizedEmail]);
+      await connection.commit();
+      return res.status(400).json({ error: "Invalid or expired OTP." });
     }
 
-    if (record.otp !== cleanOtp) {
-      const tracker = recordFailedOtp(normalizedEmail, ip);
-      if (tracker.isLocked) {
-        // Immediately invalidate OTP after 5 failed attempts (Finding 001)
-        await pool.query("DELETE FROM email_verifications WHERE email = ?", [normalizedEmail]);
-        return res.status(429).json({
-          error: "Maximum OTP attempts exceeded. For security, this reset code has been invalidated. Please request a new OTP."
-        });
-      }
-      return res.status(400).json({
-        error: `Invalid OTP. ${tracker.attemptsRemaining} attempts remaining before reset code is invalidated.`
+    if (record.attempt_count >= MAX_OTP_VERIFY_ATTEMPTS) {
+      await connection.query("DELETE FROM email_verifications WHERE email = ? AND purpose = 'reset_password'", [normalizedEmail]);
+      await recordFailedOtp(normalizedEmail, ip);
+      await connection.commit();
+      logSecurityEvent("RESET_OTP_INVALIDATED", { email: normalizedEmail, ip });
+      return res.status(429).json({
+        error: "Maximum OTP attempts exceeded. For security, this reset code has been invalidated.",
       });
     }
 
-    // Success: Clear lockout
-    clearOtpLockout(normalizedEmail, ip);
+    const isMatch = verifyOtpHash(normalizedEmail, "reset_password", cleanOtp, record.otp);
+    if (!isMatch) {
+      const nextAttempts = (record.attempt_count || 0) + 1;
+      const tracker = await recordFailedOtp(normalizedEmail, ip);
 
-    // 2. Hash new password
-    const hashedPassword = await bcrypt.hash(new_password, SALT_ROUNDS);
+      if (nextAttempts >= MAX_OTP_VERIFY_ATTEMPTS || tracker.isLocked) {
+        await connection.query("DELETE FROM email_verifications WHERE email = ? AND purpose = 'reset_password'", [normalizedEmail]);
+        await connection.commit();
+        logSecurityEvent("RESET_OTP_INVALIDATED", { email: normalizedEmail, ip, attempts: nextAttempts });
+        return res.status(429).json({
+          error: "Maximum OTP attempts exceeded. For security, this reset code has been invalidated. Please request a new OTP.",
+        });
+      }
 
-    // 3. Update user
-    const [updateResult] = await pool.query(
-      "UPDATE users SET password = ? WHERE email = ?",
+      await connection.query(
+        "UPDATE email_verifications SET attempt_count = ? WHERE email = ? AND purpose = 'reset_password'",
+        [nextAttempts, normalizedEmail]
+      );
+      await connection.commit();
+      return res.status(400).json({ error: "Invalid or expired OTP." });
+    }
+
+    await clearOtpLockout(normalizedEmail, ip);
+
+    const hashedPassword = await bcrypt.hash(new_password, BCRYPT_SALT_ROUNDS);
+    const [updateResult] = await connection.query(
+      "UPDATE users SET password = ?, updated_at = CURRENT_TIMESTAMP WHERE email = ?",
       [hashedPassword, normalizedEmail]
     );
 
     if (updateResult.affectedRows === 0) {
-      return res.status(404).json({ error: "User not found" });
+      await connection.rollback();
+      return res.status(400).json({ error: "Invalid or expired OTP." });
     }
 
-    // 4. Delete OTP record
-    await pool.query("DELETE FROM email_verifications WHERE email = ? OR NOW() > expires_at", [normalizedEmail]);
+    // Consume OTP atomically (single-use)
+    await connection.query(
+      "DELETE FROM email_verifications WHERE (email = ? AND purpose = 'reset_password') OR NOW() > expires_at",
+      [normalizedEmail]
+    );
 
-    // 5. Revoke all active sessions and refresh tokens for this user (Finding 013)
-    const [userRows] = await pool.query("SELECT id FROM users WHERE email = ?", [normalizedEmail]);
+    const [userRows] = await connection.query("SELECT id FROM users WHERE email = ?", [normalizedEmail]);
+    await connection.commit();
+
     if (userRows.length > 0) {
       const uid = userRows[0].id;
-      await pool.query(
-        "UPDATE refresh_tokens SET revoked_at = CURRENT_TIMESTAMP WHERE user_id = ? AND revoked_at IS NULL",
-        [uid]
-      );
-      sessionManager.terminateSession(uid);
+      await sessionManager.terminateAllSessions(uid);
+      logSecurityEvent("PASSWORD_RESET_SUCCESS", { userId: uid, ip });
     }
 
     res.json({ message: "Password updated successfully" });
   } catch (err) {
+    if (connection) await connection.rollback().catch(() => {});
     console.error("❌ Reset password error:", err.message);
     res.status(500).json({ error: "Failed to reset password" });
+  } finally {
+    if (connection) connection.release();
   }
 });
 
-// ── POST /api/auth/register (Finding 012 Remediation) ─────────────────────────
+// ── POST /api/auth/register (Findings 003, 008 & 012) ──────────────────────────
 
-router.post("/register", async (req, res) => {
-  const { email, password, username, first_name, last_name, phone, role, parent_email } = req.body;
+router.post("/register", registerLimiter, async (req, res) => {
+  const { email, password, username, first_name, last_name, phone, role, parent_email } = req.body || {};
 
-  if (!email || typeof email !== "string" || !EMAIL_REGEX.test(email.trim())) {
+  if (!email || typeof email !== "string" || !EMAIL_REGEX.test(email.trim()) || email.length > 255) {
     return res.status(400).json({ error: "A valid email is required" });
   }
   if (!password || typeof password !== "string") {
     return res.status(400).json({ error: "Password is required" });
   }
 
-  // Enforce strong password policy (Finding 012)
-  const passCheck = validatePassword(password);
+  const normalizedEmail = email.trim().toLowerCase();
+
+  const passCheck = validatePassword(password, { username, email: normalizedEmail });
   if (!passCheck.valid) {
     return res.status(400).json({ error: passCheck.message });
   }
 
-  // Validate fields for injection / malicious inputs (Finding 008)
-  if (username && (hasDangerousContent(username) || !/^[a-zA-Z0-9_\-\.]{3,50}$/.test(username.trim()))) {
-    return res.status(400).json({ error: "Username must be 3-50 alphanumeric characters, underscores, or dashes" });
+  if (username !== undefined && username !== null && username !== "") {
+    if (typeof username !== "string" || hasDangerousContent(username) || !/^[a-zA-Z0-9_\-\.]{3,50}$/.test(username.trim())) {
+      return res.status(400).json({ error: "Username must be 3-50 alphanumeric characters, underscores, dots, or dashes" });
+    }
   }
-  if (first_name && (hasDangerousContent(first_name) || first_name.length > 50)) {
-    return res.status(400).json({ error: "First name contains disallowed characters" });
+  if (first_name !== undefined && first_name !== null) {
+    if (typeof first_name !== "string" || hasDangerousContent(first_name) || first_name.length > 50) {
+      return res.status(400).json({ error: "First name contains disallowed characters" });
+    }
   }
-  if (last_name && (hasDangerousContent(last_name) || last_name.length > 50)) {
-    return res.status(400).json({ error: "Last name contains disallowed characters" });
+  if (last_name !== undefined && last_name !== null) {
+    if (typeof last_name !== "string" || hasDangerousContent(last_name) || last_name.length > 50) {
+      return res.status(400).json({ error: "Last name contains disallowed characters" });
+    }
   }
-  if (phone && (hasDangerousContent(phone) || !/^\+?[0-9\s\-]{7,20}$/.test(phone.trim()))) {
-    return res.status(400).json({ error: "Invalid phone number format" });
+  if (phone !== undefined && phone !== null && phone !== "") {
+    if (typeof phone !== "string" || hasDangerousContent(phone) || !/^\+?[0-9\s\-]{7,20}$/.test(phone.trim())) {
+      return res.status(400).json({ error: "Invalid phone number format" });
+    }
   }
 
-  const normalizedEmail = email.trim().toLowerCase();
   const userRole = role || "user";
-
-  if ((userRole === "installer" || parent_email) && !parent_email) {
-    return res.status(400).json({ error: "Primary Client Email is required for installers or sub-users" });
+  // Never allow self-registration as superadmin (Privilege Escalation guard)
+  if (!ALLOWED_SELF_REGISTER_ROLES.has(userRole)) {
+    return res.status(400).json({ error: "Invalid registration role" });
   }
 
+  if (userRole === "installer" && (!parent_email || !EMAIL_REGEX.test(String(parent_email).trim()))) {
+    return res.status(400).json({ error: "Valid Primary Client Email is required for installers" });
+  }
+  if (parent_email && (!EMAIL_REGEX.test(String(parent_email).trim()) || String(parent_email).length > 255)) {
+    return res.status(400).json({ error: "Invalid Primary Client Email format" });
+  }
+
+  let connection;
   try {
-    // Check if user already exists in users or pending_accounts
-    const [existingUsers] = await pool.query("SELECT id FROM users WHERE email = ?", [normalizedEmail]);
+    connection = await pool.getConnection();
+    await connection.beginTransaction();
+
+    // Verify OTP was confirmed for purpose='register' and has not expired (Finding 003)
+    const [verifyRows] = await connection.query(
+      "SELECT is_verified, expires_at FROM email_verifications WHERE email = ? AND purpose = 'register' FOR UPDATE",
+      [normalizedEmail]
+    );
+
+    if (
+      verifyRows.length === 0 ||
+      !verifyRows[0].is_verified ||
+      new Date() > new Date(verifyRows[0].expires_at)
+    ) {
+      await connection.rollback();
+      return res.status(403).json({ error: "Email verification is required or has expired. Please verify your OTP." });
+    }
+
+    const [existingUsers] = await connection.query("SELECT id FROM users WHERE email = ?", [normalizedEmail]);
     if (existingUsers.length > 0) {
+      await connection.rollback();
       return res.status(409).json({ error: "Email already registered" });
     }
 
-    // Check if OTP verified
-    const [verifyRows] = await pool.query("SELECT is_verified FROM email_verifications WHERE email = ?", [normalizedEmail]);
-    if (verifyRows.length === 0 || !verifyRows[0].is_verified) {
-      return res.status(403).json({ error: "Email has not been verified with OTP" });
-    }
-    
-    const [existingPending] = await pool.query("SELECT id FROM pending_accounts WHERE email = ?", [normalizedEmail]);
+    const [existingPending] = await connection.query("SELECT id FROM pending_accounts WHERE email = ?", [normalizedEmail]);
     if (existingPending.length > 0) {
+      await connection.rollback();
       return res.status(409).json({ error: "An account request with this email is already pending" });
     }
 
-    const hashedPassword = await bcrypt.hash(password, SALT_ROUNDS);
+    const hashedPassword = await bcrypt.hash(password, BCRYPT_SALT_ROUNDS);
 
-    // Insert into pending_accounts
-    await pool.query(
+    await connection.query(
       `INSERT INTO pending_accounts (email, password, username, first_name, last_name, phone, role, parent_email)
        VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
       [
@@ -372,40 +539,50 @@ router.post("/register", async (req, res) => {
         last_name ? sanitizeString(last_name) : null,
         phone ? phone.trim() : null,
         userRole,
-        parent_email ? parent_email.trim().toLowerCase() : null
+        parent_email ? String(parent_email).trim().toLowerCase() : null,
       ]
     );
 
-    // Clean up OTP
-    await pool.query("DELETE FROM email_verifications WHERE email = ?", [normalizedEmail]);
+    // Consume verification record atomically
+    await connection.query("DELETE FROM email_verifications WHERE email = ? AND purpose = 'register'", [normalizedEmail]);
+    await connection.commit();
 
     res.status(201).json({
       message: "Registration request sent successfully. Pending approval.",
     });
   } catch (err) {
+    if (connection) await connection.rollback().catch(() => {});
+    if (err.code === "ER_DUP_ENTRY" || err.errno === 1062) {
+      return res.status(409).json({ error: "Username or email is already in use" });
+    }
     console.error("❌ Register error:", err.message);
     res.status(500).json({ error: "Registration failed" });
+  } finally {
+    if (connection) connection.release();
   }
 });
 
-// ── POST /api/auth/login (Findings 002 & 013 Remediation) ───────────────────────
+// ── POST /api/auth/login (Findings 002 & 013) ──────────────────────────────────
 
 router.post("/login", loginLimiter, async (req, res) => {
-  const identifier = req.body.email || req.body.username;
-  const password = req.body.password;
+  const identifier = req.body?.email || req.body?.username;
+  const password = req.body?.password;
 
-  if (!identifier || !password) {
+  if (!identifier || typeof identifier !== "string" || !password || typeof password !== "string") {
     return res.status(400).json({ error: "username/email and password are required" });
   }
 
-  const cleanId = String(identifier).trim();
+  const cleanId = identifier.trim();
+  if (!cleanId || cleanId.length > 255 || password.length > 128) {
+    return res.status(400).json({ error: "Invalid login input" });
+  }
+
   const ip = getClientIp(req);
 
-  // Check login lockout (Finding 002)
-  const lockout = checkLoginLockout(cleanId, ip);
+  const lockout = await checkLoginLockout(cleanId, ip);
   if (lockout.isLocked) {
     return res.status(429).json({
-      error: `Too many failed login attempts. Account temporarily locked for security. Please try again after ${lockout.remainingSec} seconds.`
+      error: `Too many failed login attempts. Temporarily locked for security. Please try again after ${lockout.remainingSec} seconds.`,
     });
   }
 
@@ -416,60 +593,56 @@ router.post("/login", loginLimiter, async (req, res) => {
     );
 
     if (rows.length === 0) {
-      const tracker = recordFailedLogin(cleanId, ip);
+      // Perform constant-time dummy hash check to prevent user enumeration via timing
+      await bcrypt.compare(password, DUMMY_BCRYPT_HASH);
+      const tracker = await recordFailedLogin(cleanId, ip);
+      await sleep(tracker.delayMs);
       if (tracker.isLocked) {
         return res.status(429).json({
-          error: "Too many failed login attempts. Account temporarily locked for 15 minutes."
+          error: "Too many failed login attempts. Temporarily locked for 15 minutes.",
         });
       }
-      return res.status(401).json({
-        error: `Invalid credentials. ${tracker.attemptsRemaining} attempts remaining before account lockout.`
-      });
+      return res.status(401).json({ error: "Invalid credentials." });
     }
 
     let authenticatedUser = null;
-
     for (const row of rows) {
-      const passwordMatch = await bcrypt.compare(password, row.password);
-      if (passwordMatch) {
+      if (row.password && (await bcrypt.compare(password, row.password))) {
         authenticatedUser = row;
         break;
       }
     }
 
     if (!authenticatedUser) {
-      const tracker = recordFailedLogin(cleanId, ip);
+      const tracker = await recordFailedLogin(cleanId, ip);
+      await sleep(tracker.delayMs);
       if (tracker.isLocked) {
         return res.status(429).json({
-          error: "Too many failed login attempts. Account temporarily locked for 15 minutes."
+          error: "Too many failed login attempts. Temporarily locked for 15 minutes.",
         });
       }
-      return res.status(401).json({
-        error: `Invalid credentials. ${tracker.attemptsRemaining} attempts remaining before account lockout.`
-      });
+      return res.status(401).json({ error: "Invalid credentials." });
     }
 
     const user = authenticatedUser;
+    await clearLoginLockout(cleanId, ip);
 
-    // Login succeeded: Clear failed attempts
-    clearLoginLockout(cleanId, ip);
-
-    // ── Multi-Device Concurrent Sessions Support ───────────────────────────────
-    // Establish fresh active session in SessionManager for this device/client (without invalidating other devices)
-    const sessionId = sessionManager.createSession(user.id);
+    const sessionId = await sessionManager.createSession(user.id, {
+      role: user.role,
+      ip,
+      userAgent: req.headers["user-agent"] || null,
+    });
     const accessToken = generateAccessToken(user, sessionId);
 
-    // Create new refresh token
     const rawRefreshToken = generateRefreshToken();
     const refreshHash = crypto.createHash("sha256").update(rawRefreshToken).digest("hex");
     const expiresAt = new Date(Date.now() + REFRESH_TOKEN_EXPIRY_DAYS * 24 * 60 * 60 * 1000);
 
     await pool.query(
-      `INSERT INTO refresh_tokens (user_id, token_hash, expires_at) VALUES (?, ?, ?)`,
-      [user.id, refreshHash, expiresAt]
+      `INSERT INTO refresh_tokens (user_id, session_id, token_hash, expires_at) VALUES (?, ?, ?, ?)`,
+      [user.id, sessionId, refreshHash, expiresAt]
     );
 
-    // Don't return the hashed password
     const { password: _, ...safeUser } = user;
 
     res.json({
@@ -485,46 +658,63 @@ router.post("/login", loginLimiter, async (req, res) => {
 
 // ── POST /api/auth/refresh ───────────────────────────────────────────────────
 
-router.post("/refresh", async (req, res) => {
-  const { refresh_token } = req.body;
+router.post("/refresh", refreshLimiter, async (req, res) => {
+  const { refresh_token } = req.body || {};
 
-  if (!refresh_token) {
+  if (!refresh_token || typeof refresh_token !== "string") {
     return res.status(400).json({ error: "refresh_token is required" });
   }
 
+  let connection;
   try {
     const tokenHash = crypto.createHash("sha256").update(refresh_token).digest("hex");
+    connection = await pool.getConnection();
+    await connection.beginTransaction();
 
-    const [rows] = await pool.query(
-      `SELECT rt.id, rt.user_id, rt.expires_at, rt.revoked_at,
+    const [rows] = await connection.query(
+      `SELECT rt.id, rt.user_id, rt.session_id, rt.expires_at, rt.revoked_at,
               u.email, u.role, u.username, u.first_name, u.last_name, u.parent_id
        FROM refresh_tokens rt
        JOIN users u ON u.id = rt.user_id
-       WHERE rt.token_hash = ? AND rt.deleted_at IS NULL`,
+       WHERE rt.token_hash = ? AND rt.deleted_at IS NULL
+       FOR UPDATE`,
       [tokenHash]
     );
 
     if (rows.length === 0) {
+      await connection.rollback();
       return res.status(401).json({ error: "Invalid refresh token" });
     }
 
     const row = rows[0];
-
-    if (row.revoked_at) {
-      return res.status(401).json({ error: "Refresh token has been revoked" });
-    }
-    if (new Date(row.expires_at) < new Date()) {
-      return res.status(401).json({ error: "Refresh token expired" });
+    if (row.revoked_at || new Date(row.expires_at) < new Date()) {
+      await connection.rollback();
+      return res.status(401).json({ error: "Refresh token expired or revoked" });
     }
 
-    // Revoke the old refresh token (rotate)
-    await pool.query(
+    // If tied to a session, ensure the session was not revoked/expired
+    let sessionId = row.session_id;
+    if (sessionId) {
+      const valid = await sessionManager.isValidSession(row.user_id, sessionId);
+      if (!valid) {
+        await connection.query("UPDATE refresh_tokens SET revoked_at = CURRENT_TIMESTAMP WHERE id = ?", [row.id]);
+        await connection.commit();
+        return res.status(401).json({ error: "Session terminated or expired" });
+      }
+    } else {
+      sessionId = await sessionManager.createSession(row.user_id, {
+        role: row.role,
+        ip: getClientIp(req),
+        userAgent: req.headers["user-agent"] || null,
+      });
+    }
+
+    // Rotate refresh token atomically
+    await connection.query(
       "UPDATE refresh_tokens SET revoked_at = CURRENT_TIMESTAMP WHERE id = ?",
       [row.id]
     );
 
-    // Refresh active session in SessionManager
-    const sessionId = sessionManager.createSession(row.user_id);
     const user = { id: row.user_id, email: row.email, role: row.role, parent_id: row.parent_id };
     const newAccessToken = generateAccessToken(user, sessionId);
 
@@ -532,27 +722,31 @@ router.post("/refresh", async (req, res) => {
     const newRefreshHash = crypto.createHash("sha256").update(newRawRefresh).digest("hex");
     const expiresAt = new Date(Date.now() + REFRESH_TOKEN_EXPIRY_DAYS * 24 * 60 * 60 * 1000);
 
-    await pool.query(
-      `INSERT INTO refresh_tokens (user_id, token_hash, expires_at) VALUES (?, ?, ?)`,
-      [row.user_id, newRefreshHash, expiresAt]
+    await connection.query(
+      `INSERT INTO refresh_tokens (user_id, session_id, token_hash, expires_at) VALUES (?, ?, ?, ?)`,
+      [row.user_id, sessionId, newRefreshHash, expiresAt]
     );
+    await connection.commit();
 
     res.json({
       access_token: newAccessToken,
       refresh_token: newRawRefresh,
     });
   } catch (err) {
+    if (connection) await connection.rollback().catch(() => {});
     console.error("❌ Refresh error:", err.message);
     res.status(500).json({ error: "Token refresh failed" });
+  } finally {
+    if (connection) connection.release();
   }
 });
 
 // ── POST /api/auth/logout ────────────────────────────────────────────────────
 
 router.post("/logout", async (req, res) => {
-  const { refresh_token } = req.body;
+  const { refresh_token } = req.body || {};
 
-  if (!refresh_token) {
+  if (!refresh_token || typeof refresh_token !== "string") {
     return res.status(400).json({ error: "refresh_token is required" });
   }
 
@@ -560,27 +754,28 @@ router.post("/logout", async (req, res) => {
     const tokenHash = crypto.createHash("sha256").update(refresh_token).digest("hex");
 
     const [rows] = await pool.query(
-      "SELECT user_id FROM refresh_tokens WHERE token_hash = ?",
+      "SELECT user_id, session_id FROM refresh_tokens WHERE token_hash = ?",
       [tokenHash]
     );
 
-    // If an authorization token with sessionId was sent with logout, terminate only that device's session
-    let sessionIdToTerminate = null;
+    let sessionIdToTerminate = rows.length > 0 ? rows[0].session_id : null;
+    let userIdToTerminate = rows.length > 0 ? rows[0].user_id : null;
+
     const authHeader = req.headers.authorization;
     if (authHeader && authHeader.startsWith("Bearer ")) {
       try {
-        const decoded = jwt.decode(authHeader.slice(7));
-        if (decoded && decoded.sessionId) {
-          sessionIdToTerminate = decoded.sessionId;
+        const verified = jwt.verify(authHeader.slice(7).trim(), JWT_SECRET, { algorithms: ["HS256"] });
+        if (verified?.sessionId) {
+          sessionIdToTerminate = verified.sessionId;
+          userIdToTerminate = verified.id;
         }
-      } catch (e) {}
+      } catch (_) {}
     }
 
-    if (rows.length > 0 && sessionIdToTerminate) {
-      sessionManager.terminateSession(rows[0].user_id, sessionIdToTerminate);
+    if (userIdToTerminate && sessionIdToTerminate) {
+      await sessionManager.terminateSession(userIdToTerminate, sessionIdToTerminate);
     }
 
-    // Revoke only this device's specific refresh token
     await pool.query(
       "UPDATE refresh_tokens SET revoked_at = CURRENT_TIMESTAMP WHERE token_hash = ? AND revoked_at IS NULL",
       [tokenHash]
@@ -593,24 +788,62 @@ router.post("/logout", async (req, res) => {
   }
 });
 
-// ── POST /api/auth/terminate-sessions (Finding 013 Remediation) ────────────────
+// ── Session Management Routes (Finding 013) ───────────────────────────────────
+
+router.get("/sessions", authenticate, async (req, res) => {
+  try {
+    const sessions = await sessionManager.listSessions(req.user.id);
+    const formatted = sessions.map((s) => ({
+      session_id: s.session_id || s.sessionId,
+      ip_address: s.ip_address || s.ipAddress || null,
+      user_agent: s.user_agent || s.userAgent || null,
+      created_at: s.created_at || s.createdAt,
+      last_seen_at: s.last_seen_at || s.lastSeen,
+      expires_at: s.expires_at || s.expiresAt,
+      is_current: (s.session_id || s.sessionId) === req.user.sessionId,
+    }));
+    res.json({
+      policy: {
+        max_concurrent_sessions: sessionManager.SESSION_POLICY_BY_ROLE[req.user.role] || 5,
+        idle_timeout_minutes: Math.round(sessionManager.SESSION_IDLE_TIMEOUT_MS / 60000),
+      },
+      sessions: formatted,
+    });
+  } catch (err) {
+    console.error("❌ List sessions error:", err.message);
+    res.status(500).json({ error: "Failed to list active sessions" });
+  }
+});
+
+router.delete("/sessions/:sessionId", authenticate, async (req, res) => {
+  const sessionId = String(req.params.sessionId || "").trim();
+  if (!sessionId || sessionId.length > 128) {
+    return res.status(400).json({ error: "Invalid session ID" });
+  }
+  try {
+    await sessionManager.terminateSession(req.user.id, sessionId);
+    res.json({ ok: true, message: "Session terminated." });
+  } catch (err) {
+    console.error("❌ Terminate session error:", err.message);
+    res.status(500).json({ error: "Failed to terminate session" });
+  }
+});
 
 router.post("/terminate-sessions", authenticate, async (req, res) => {
   try {
-    // Revoke all active refresh tokens for this user
-    await pool.query(
-      "UPDATE refresh_tokens SET revoked_at = CURRENT_TIMESTAMP WHERE user_id = ? AND revoked_at IS NULL",
-      [req.user.id]
-    );
-
-    // Terminate all in-memory active sessions for this user
-    sessionManager.terminateAllSessions(req.user.id);
-
+    await sessionManager.terminateAllSessions(req.user.id);
     res.json({ ok: true, message: "All sessions have been terminated." });
   } catch (err) {
     console.error("❌ Terminate sessions error:", err.message);
     res.status(500).json({ error: "Failed to terminate sessions" });
   }
+});
+
+// ── POST /api/auth/sse-ticket (Authenticated single-use ticket for EventSource) ─
+
+router.post("/sse-ticket", authenticate, (req, res) => {
+  const ticket = issueSseTicket(req.user);
+  res.json({ ticket });
 });
 
 // ── GET /api/auth/me ─────────────────────────────────────────────────────────
@@ -634,3 +867,5 @@ router.get("/me", authenticate, async (req, res) => {
 });
 
 module.exports = router;
+module.exports.generateAccessToken = generateAccessToken;
+module.exports.generateRefreshToken = generateRefreshToken;

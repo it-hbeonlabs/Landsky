@@ -1,5 +1,6 @@
 const bcrypt = require("bcrypt");
 const mysql = require("mysql2/promise");
+const { validatePassword, BCRYPT_SALT_ROUNDS } = require("./src/utils/security");
 require("dotenv").config();
 
 const pool = mysql.createPool({
@@ -15,7 +16,15 @@ async function run() {
     console.log("Starting data seed...");
 
     // 1. Create or Update Superadmin User
-    const hash = await bcrypt.hash("password123", 10);
+    const adminPassword = process.env.SEED_ADMIN_PASSWORD;
+    if (!adminPassword) {
+      throw new Error("SEED_ADMIN_PASSWORD environment variable is required.");
+    }
+    const passCheck = validatePassword(adminPassword);
+    if (!passCheck.valid) {
+      throw new Error(`SEED_ADMIN_PASSWORD policy check failed: ${passCheck.message}`);
+    }
+    const hash = await bcrypt.hash(adminPassword, BCRYPT_SALT_ROUNDS);
     const email = "apar@hbeonlabs.com";
     const username = "superadmin";
 

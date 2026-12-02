@@ -1,14 +1,14 @@
 import { useState, useEffect, useCallback } from 'react';
 import type { Schedule } from '../components/lightsData/types';
 import { ENDPOINTS, SERVER_IP } from '../config/endpoints';
+import { fetchWithAuth } from '../utils/api';
 
 export function useSchedule(lightId: string) {
   const [schedules, setSchedules] = useState<Schedule[]>([]);
 
   const fetchSchedules = useCallback(async () => {
     try {
-      
-      const res = await fetch(`${SERVER_IP}/api/schedules?light_id=${lightId}`);
+      const res = await fetchWithAuth(`${SERVER_IP}/api/schedules?light_id=${encodeURIComponent(lightId)}`);
       if (res.ok) {
         const data = await res.json();
         const mapped = data.map((s: any) => ({
@@ -33,7 +33,6 @@ export function useSchedule(lightId: string) {
     setTimeout(fetchSchedules, 0);
   }, [fetchSchedules]);
 
-  // Form state
   const [onTime,  setOnTime]  = useState('18:00');
   const [offTime, setOffTime] = useState('06:00');
   const [repeat,  setRepeat]  = useState<Schedule['repeat']>('daily');
@@ -54,7 +53,7 @@ export function useSchedule(lightId: string) {
         brightness: brightness,
         is_active: true
       };
-      const res = await fetch(`${ENDPOINTS.backend.base}/api/schedules`, {
+      const res = await fetchWithAuth(`${ENDPOINTS.backend.base}/api/schedules`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(payload)
@@ -73,7 +72,7 @@ export function useSchedule(lightId: string) {
     const s = schedules.find(x => x.id === id);
     if (!s) return;
     try {
-      await fetch(`${ENDPOINTS.backend.base}/api/schedules/${id}`, {
+      await fetchWithAuth(`${ENDPOINTS.backend.base}/api/schedules/${encodeURIComponent(id)}`, {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ is_active: !s.isActive })
@@ -86,7 +85,7 @@ export function useSchedule(lightId: string) {
 
   const remove = async (id: string) => {
     try {
-      await fetch(`${ENDPOINTS.backend.base}/api/schedules/${id}`, { method: 'DELETE' });
+      await fetchWithAuth(`${ENDPOINTS.backend.base}/api/schedules/${encodeURIComponent(id)}`, { method: 'DELETE' });
       fetchSchedules();
     } catch (err) {
       console.error('Failed to remove schedule', err);
@@ -100,7 +99,6 @@ export function useSchedule(lightId: string) {
 
   return {
     lightSchedules,
-    // form
     onTime, setOnTime,
     offTime, setOffTime,
     repeat, setRepeat,

@@ -18,6 +18,7 @@ import { useAppStore } from './store/useAppStore';
 
 import { useEffect, useState } from 'react';
 import { SERVER_IP } from './config/endpoints';
+import { openAuthenticatedEventSource } from './utils/security';
 
 function App() {
   useTheme();
@@ -35,26 +36,18 @@ function App() {
       fetchDevices();
       fetchGateways();
 
-      // Real-time updates via Server-Sent Events (SSE)
-      const serverIp = SERVER_IP;
-      let es: EventSource | null = null;
-      try {
-        es = new EventSource(`${serverIp}/api/events`);
-        es.onerror = () => { if (es) { es.close(); es = null; } };
-        es.onmessage = (event) => {
-          try {
-            const data = JSON.parse(event.data);
-            if (data.type === 'LIGHT_STATUS_CHANGED' || data.type === 'DEVICE_UPDATE') {
-              fetchDevices();
-            } else if (data.type === 'GATEWAY_STATUS_CHANGED') {
-              fetchGateways();
-              fetchDevices();
-            }
-          } catch (_) {}
-        };
-      } catch (err) {
-        console.warn('SSE connection failed, falling back to polling:', err);
-      }
+      // Real-time updates via authenticated Server-Sent Events (SSE)
+      const closeSse = openAuthenticatedEventSource(SERVER_IP, (event) => {
+        try {
+          const data = JSON.parse(event.data);
+          if (data.type === 'LIGHT_STATUS_CHANGED' || data.type === 'DEVICE_UPDATE') {
+            fetchDevices();
+          } else if (data.type === 'GATEWAY_STATUS_CHANGED') {
+            fetchGateways();
+            fetchDevices();
+          }
+        } catch (_) {}
+      });
 
       // Fast sync polling (every 3s) so any backend/app changes reflect immediately
       const interval = setInterval(() => {
@@ -63,7 +56,7 @@ function App() {
       }, 3000);
 
       return () => {
-        if (es) es.close();
+        closeSse();
         clearInterval(interval);
       };
     }

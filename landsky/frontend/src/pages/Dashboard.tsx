@@ -12,6 +12,7 @@ import { GlobalScheduleModal } from '../components/GlobalScheduleModal';
 import { BroadcastControlCard } from '../components/BroadcastControlCard';
 import { fetchTelemetry, tlv } from '../services/backendTelemetry';
 import { useAppStore } from '../store/useAppStore';
+import { openAuthenticatedEventSource } from '../utils/security';
 
 function AnimatedNumber({ value, prefix = "", suffix = "", decimals = 0 }: { value: number, prefix?: string, suffix?: string, decimals?: number }) {
   const nodeRef = useRef<HTMLSpanElement>(null);
@@ -94,24 +95,20 @@ export function Dashboard() {
     loadAllTelemetry();
     const interval = setInterval(loadAllTelemetry, 2000); // 2s live polling
 
-    // Connect to SSE for instant Acknowledgement from real device
-    let es: EventSource | null = null;
-    try {
-      es = new EventSource(`${ENDPOINTS.backend.base}/api/events`);
-      es.onmessage = (event) => {
-        try {
-          const payload = JSON.parse(event.data);
-          if (payload.type === 'LIGHT_STATUS_CHANGED') {
-            loadAllTelemetry();
-          }
-        } catch (_) {}
-      };
-    } catch (_) {}
+    // Connect to authenticated SSE for instant Acknowledgement from real device
+    const closeSse = openAuthenticatedEventSource(ENDPOINTS.backend.base, (event) => {
+      try {
+        const payload = JSON.parse(event.data);
+        if (payload.type === 'LIGHT_STATUS_CHANGED') {
+          loadAllTelemetry();
+        }
+      } catch (_) {}
+    });
 
     return () => {
       active = false;
       clearInterval(interval);
-      if (es) es.close();
+      closeSse();
     };
   }, [deviceIdsKey]);
 

@@ -1,13 +1,16 @@
 /**
- * Explicit CORS Allowlist Middleware (CWE-942 Remediation)
+ * Explicit CORS Allowlist Middleware (CWE-942 Remediation — Finding 007)
  *
- * Enforces strict origin matching against authorized domains and IP addresses.
- * Avoids wildcard '*' headers and rejects untrusted origins.
+ * Enforces strict origin matching against authorized domains.
+ * Never uses wildcard '*' with credentials and never reflects arbitrary Origin values.
  */
 
-const defaultAllowedOrigins = [
+const productionDefaultOrigins = [
   "https://ai-streetlight.com",
-  "http://ai-streetlight.com",
+  "https://www.ai-streetlight.com",
+];
+
+const devDefaultOrigins = [
   "http://localhost:3000",
   "http://localhost:3001",
   "http://localhost:5173",
@@ -16,34 +19,37 @@ const defaultAllowedOrigins = [
   "http://127.0.0.1:3001",
   "http://127.0.0.1:5173",
   "http://127.0.0.1:4173",
-  "http://66.116.227.217:3001",
-  "http://66.116.227.217:5001"
 ];
 
 const envAllowed = (process.env.ALLOWED_ORIGINS || "")
   .split(",")
   .map((o) => o.trim())
-  .filter(Boolean);
+  .filter((o) => o && o !== "*");
 
-const trustedOriginsSet = new Set([...defaultAllowedOrigins, ...envAllowed]);
+const isProduction = process.env.NODE_ENV === "production";
+
+const trustedOriginsSet = new Set([
+  ...productionDefaultOrigins,
+  ...(isProduction ? [] : devDefaultOrigins),
+  ...envAllowed,
+]);
 
 function isOriginAllowed(origin) {
-  if (!origin) return false;
-  return trustedOriginsSet.has(origin);
+  if (!origin || typeof origin !== "string") return false;
+  return trustedOriginsSet.has(origin.trim());
 }
 
 const corsOptions = {
   origin: function (origin, callback) {
-    // Requests with no origin (like mobile apps, same-origin, curl, server-to-server) are permitted
+    // Non-browser clients (mobile apps, same-origin, server-to-server) send no Origin header
     if (!origin) {
       return callback(null, true);
     }
 
-    if (trustedOriginsSet.has(origin)) {
+    if (isOriginAllowed(origin)) {
       return callback(null, true);
     }
 
-    // Explicitly reject unapproved origins
     return callback(new Error("CORS policy restriction: Origin not allowed by allowlist"), false);
   },
   credentials: true,
@@ -54,21 +60,20 @@ const corsOptions = {
     "X-Requested-With",
     "Accept",
     "Origin",
-    "Cache-Control"
+    "Cache-Control",
   ],
   exposedHeaders: [
     "X-RateLimit-Limit",
     "X-RateLimit-Remaining",
     "X-RateLimit-Reset",
-    "Retry-After"
+    "Retry-After",
   ],
-  maxAge: 86400, // 24 hours preflight cache
-  optionsSuccessStatus: 204
+  maxAge: 86400,
+  optionsSuccessStatus: 204,
 };
 
 module.exports = {
   corsOptions,
   isOriginAllowed,
-  trustedOriginsSet
+  trustedOriginsSet,
 };
-

@@ -11,7 +11,7 @@
 
 import AsyncStorage from '@react-native-async-storage/async-storage';
 
-const PROD_API_URL = 'http://66.116.227.217:5001';
+const PROD_API_URL = 'https://ai-streetlight.com';
 const BASE_URL = process.env.EXPO_PUBLIC_API_URL || PROD_API_URL;
 
 // ── Token Storage Keys ──────────────────────────────────────────────────────
@@ -196,13 +196,6 @@ async function attemptTokenRefresh() {
 export async function apiLogin(username, password) {
   const url = `${BASE_URL}/api/auth/login`;
 
-  console.log('====================================');
-  console.log('LOGIN API');
-  console.log('BASE URL:', BASE_URL);
-  console.log('LOGIN URL:', url);
-  console.log('USERNAME:', username);
-  console.log('====================================');
-
   try {
     const response = await fetch(url, {
       method: 'POST',
@@ -216,21 +209,16 @@ export async function apiLogin(username, password) {
       }),
     });
 
-    console.log('LOGIN STATUS:', response.status);
-
     const text = await response.text();
     let data;
     try {
       data = JSON.parse(text);
     } catch (e) {
-      console.error('LOGIN API NON-JSON RESPONSE:', text.substring(0, 200));
       return {
         success: false,
         error: `Server returned an invalid response (${response.status}). Please check backend URL and server status.`,
       };
     }
-
-    console.log('LOGIN RESPONSE:', data);
 
     if (!response.ok) {
       return {
@@ -267,12 +255,6 @@ export async function apiLogin(username, password) {
     };
 
   } catch (error) {
-    console.error('====================================');
-    console.error('LOGIN API ERROR:', error);
-    console.error('ERROR NAME:', error?.name);
-    console.error('ERROR MESSAGE:', error?.message);
-    console.error('====================================');
-
     return {
       success: false,
       error:
@@ -326,12 +308,12 @@ export async function apiSendOtp(email, type = 'register') {
   }
 }
 
-export async function apiVerifyOtp(email, otp) {
+export async function apiVerifyOtp(email, otp, type = 'register') {
   try {
     const response = await fetch(`${BASE_URL}/api/auth/verify-otp`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ email, otp }),
+      body: JSON.stringify({ email, otp, type }),
     });
     const text = await response.text();
     let data;
@@ -818,6 +800,53 @@ export async function apiRejectAccount(pendingId) {
 // ══════════════════════════════════════════════════════════════════════════════
 // PASSWORD RESET ENDPOINTS
 // ══════════════════════════════════════════════════════════════════════════════
+
+export async function apiChangePassword(userId, currentPassword, newPassword) {
+  try {
+    const response = await apiFetch(`/api/users/${userId}/change-password`, {
+      method: 'PUT',
+      body: JSON.stringify({ currentPassword, newPassword }),
+    });
+    const text = await response.text();
+    let data = {};
+    try {
+      data = JSON.parse(text);
+    } catch (_) {}
+    if (!response.ok) {
+      return { success: false, error: data.error || 'Failed to change password' };
+    }
+    if (data.access_token && data.refresh_token) {
+      await storeTokens(data.access_token, data.refresh_token);
+    }
+    return { success: true, message: data.message || 'Password updated successfully' };
+  } catch (err) {
+    return { success: false, error: err?.message || 'Network error' };
+  }
+}
+
+export async function apiFetchSessions() {
+  const response = await apiFetch('/api/auth/sessions');
+  if (!response.ok) return { sessions: [] };
+  return response.json();
+}
+
+export async function apiRevokeSession(sessionId) {
+  const response = await apiFetch(`/api/auth/sessions/${encodeURIComponent(sessionId)}`, {
+    method: 'DELETE',
+  });
+  return response.ok;
+}
+
+export async function apiTerminateAllSessions() {
+  const response = await apiFetch('/api/auth/terminate-sessions', {
+    method: 'POST',
+  });
+  if (response.ok) {
+    await clearAuthStorage();
+    return true;
+  }
+  return false;
+}
 
 export async function apiForgotPassword(email) {
   const response = await fetch(`${BASE_URL}/api/auth/forgot-password`, {

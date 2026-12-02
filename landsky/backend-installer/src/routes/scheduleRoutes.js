@@ -1,11 +1,22 @@
 /**
- * Schedule Routes — CRUD for schedules table.
+ * Schedule Routes — CRUD for schedules table with authentication,
+ * organization authorization, and strict input validation.
  */
 
 const express = require("express");
 const pool = require("../config/db");
+const { authenticate } = require("../middleware/auth");
+const {
+  parsePositiveInt,
+  validateScheduleInput,
+  getOrgUserId,
+  canAccessLightRecord,
+  hasDangerousContent,
+} = require("../utils/security");
 
 const router = express.Router();
+
+router.use(authenticate);
 
 // ── GET /api/schedules ───────────────────────────────────────────────────────
 
@@ -13,30 +24,53 @@ router.get("/", async (req, res) => {
   try {
     const { light_id, is_active } = req.query;
 
-    let query = "SELECT * FROM schedules WHERE deleted_at IS NULL";
+    let query = `
+      SELECT s.*
+      FROM schedules s
+      JOIN lights l ON s.light = l.id
+      WHERE s.deleted_at IS NULL
+    `;
     const values = [];
 
-    if (light_id) {
-      if (isNaN(light_id)) {
-        const [rows] = await pool.query("SELECT id FROM lights WHERE name = ?", [light_id]);
+    if (req.user.role === "user") {
+      query += " AND l.user_id = ?";
+      values.push(getOrgUserId(req.user));
+    } else if (req.user.role === "installer") {
+      query += " AND l.installer = ?";
+      values.push(req.user.id);
+    } else if (req.user.role !== "superadmin") {
+      return res.status(403).json({ error: "Insufficient permissions" });
+    }
+
+    if (light_id !== undefined) {
+      const lidStr = String(light_id).trim();
+      if (hasDangerousContent(lidStr) || lidStr.length > 100) {
+        return res.status(400).json({ error: "Invalid light_id parameter" });
+      }
+      const numericId = parsePositiveInt(lidStr);
+      if (!numericId) {
+        const [rows] = await pool.query("SELECT id FROM lights WHERE name = ?", [lidStr]);
         if (rows.length > 0) {
-          query += ` AND light = ?`;
+          query += " AND s.light = ?";
           values.push(rows[0].id);
         } else {
           return res.json([]);
         }
       } else {
-        query += ` AND light = ?`;
-        values.push(light_id);
+        query += " AND s.light = ?";
+        values.push(numericId);
       }
     }
+
     if (is_active !== undefined) {
-      query += ` AND is_active = ?`;
+      if (is_active !== "true" && is_active !== "false") {
+        return res.status(400).json({ error: "is_active must be 'true' or 'false'" });
+      }
+      query += " AND s.is_active = ?";
       values.push(is_active === "true");
     }
 
-    query += " ORDER BY id";
-
+    query += " ORDER BY s.id";
     const [rows] = await pool.query(query, values);
     res.json(rows);
   } catch (err) {
@@ -48,17 +82,30 @@ router.get("/", async (req, res) => {
 // ── GET /api/schedules/:id ───────────────────────────────────────────────────
 
 router.get("/:id", async (req, res) => {
+  const scheduleId = parsePositiveInt(req.params.id);
+  if (!scheduleId) {
+    return res.status(400).json({ error: "Invalid schedule ID" });
+  }
+
   try {
     const [rows] = await pool.query(
-      "SELECT * FROM schedules WHERE id = ? AND deleted_at IS NULL",
-      [req.params.id]
+      `SELECT s.*, l.installer, l.user_id
+       FROM schedules s
+       JOIN lights l ON s.light = l.id
+       WHERE s.id = ? AND s.deleted_at IS NULL`,
+      [scheduleId]
     );
 
     if (rows.length === 0) {
       return res.status(404).json({ error: "Schedule not found" });
     }
 
-    res.json(rows[0]);
+    const { installer, user_id, ...scheduleRow } = rows[0];
+    if (!canAccessLightRecord(req.user, { installer, user_id })) {
+      return res.status(403).json({ error: "Not authorized to access this schedule" });
+    }
+
+    res.json(scheduleRow);
   } catch (err) {
     console.error("❌ Get schedule error:", err.message);
     res.status(500).json({ error: "Failed to get schedule" });
@@ -68,32 +115,51 @@ router.get("/:id", async (req, res) => {
 // ── POST /api/schedules ─────────────────────────────────────────────────────
 
 router.post("/", async (req, res) => {
-  const { light, is_periodic, start_time, stop_time, days_of_week, brightness, is_active } = req.body;
+  const { light, is_periodic, start_time, stop_time, days_of_week, brightness, is_active } = req.body || {};
 
   if (!light || !start_time || !stop_time) {
     return res.status(400).json({ error: "light, start_time, and stop_time are required" });
   }
 
+  const validation = validateScheduleInput({ is_periodic, start_time, stop_time, days_of_week, brightness, is_active });
+  if (!validation.valid) {
+    return res.status(400).json({ error: validation.errors[0], errors: validation.errors });
+  }
+
   try {
-    let lightDbId = light;
-    if (isNaN(light)) {
-      const [rows] = await pool.query("SELECT id FROM lights WHERE name = ?", [light]);
-      if (rows.length === 0) return res.status(404).json({ error: "Light not found" });
-      lightDbId = rows[0].id;
+    let lightRow;
+    const numericLightId = parsePositiveInt(light);
+    if (numericLightId) {
+      const [rows] = await pool.query("SELECT id, installer, user_id FROM lights WHERE id = ?", [numericLightId]);
+      lightRow = rows[0];
+    } else if (typeof light === "string" && !hasDangerousContent(light) && light.length <= 100) {
+      const [rows] = await pool.query("SELECT id, installer, user_id FROM lights WHERE name = ?", [light.trim()]);
+      lightRow = rows[0];
+    } else {
+      return res.status(400).json({ error: "Invalid light identifier" });
     }
 
-    const [result] = await pool.query(`
-      INSERT INTO schedules (light, is_periodic, start_time, stop_time, days_of_week, brightness, is_active)
-      VALUES (?, ?, ?, ?, ?, ?, ?)
-    `, [
-      lightDbId,
-      is_periodic || "daily",
-      start_time,
-      stop_time,
-      days_of_week ? JSON.stringify(days_of_week) : null,
-      brightness !== undefined ? brightness : 100,
-      is_active !== undefined ? is_active : true,
-    ]);
+    if (!lightRow) {
+      return res.status(404).json({ error: "Light not found" });
+    }
+
+    if (!canAccessLightRecord(req.user, lightRow)) {
+      return res.status(403).json({ error: "Not authorized to schedule this light" });
+    }
+
+    const [result] = await pool.query(
+      `INSERT INTO schedules (light, is_periodic, start_time, stop_time, days_of_week, brightness, is_active)
+       VALUES (?, ?, ?, ?, ?, ?, ?)`,
+      [
+        lightRow.id,
+        is_periodic || "daily",
+        String(start_time).trim(),
+        String(stop_time).trim(),
+        days_of_week ? JSON.stringify(days_of_week) : null,
+        brightness !== undefined ? brightness : 100,
+        is_active !== undefined ? is_active : true,
+      ]
+    );
 
     const [newSchedule] = await pool.query("SELECT * FROM schedules WHERE id = ?", [result.insertId]);
     res.status(201).json(newSchedule[0]);
@@ -106,36 +172,57 @@ router.post("/", async (req, res) => {
 // ── PUT /api/schedules/:id ──────────────────────────────────────────────────
 
 router.put("/:id", async (req, res) => {
-  const { is_periodic, start_time, stop_time, days_of_week, brightness, is_active } = req.body;
+  const scheduleId = parsePositiveInt(req.params.id);
+  if (!scheduleId) {
+    return res.status(400).json({ error: "Invalid schedule ID" });
+  }
+
+  const { is_periodic, start_time, stop_time, days_of_week, brightness, is_active } = req.body || {};
+
+  const validation = validateScheduleInput({ is_periodic, start_time, stop_time, days_of_week, brightness, is_active });
+  if (!validation.valid) {
+    return res.status(400).json({ error: validation.errors[0], errors: validation.errors });
+  }
 
   try {
+    const [existingRows] = await pool.query(
+      `SELECT s.id, l.installer, l.user_id
+       FROM schedules s
+       JOIN lights l ON s.light = l.id
+       WHERE s.id = ? AND s.deleted_at IS NULL`,
+      [scheduleId]
+    );
+
+    if (existingRows.length === 0) {
+      return res.status(404).json({ error: "Schedule not found" });
+    }
+    if (!canAccessLightRecord(req.user, existingRows[0])) {
+      return res.status(403).json({ error: "Not authorized to update this schedule" });
+    }
+
     const fields = [];
     const values = [];
 
-    if (is_periodic !== undefined) { fields.push(`is_periodic = ?`); values.push(is_periodic); }
-    if (start_time !== undefined) { fields.push(`start_time = ?`); values.push(start_time); }
-    if (stop_time !== undefined) { fields.push(`stop_time = ?`); values.push(stop_time); }
-    if (days_of_week !== undefined) { fields.push(`days_of_week = ?`); values.push(days_of_week ? JSON.stringify(days_of_week) : null); }
-    if (brightness !== undefined) { fields.push(`brightness = ?`); values.push(brightness); }
-    if (is_active !== undefined) { fields.push(`is_active = ?`); values.push(is_active); }
+    if (is_periodic !== undefined) { fields.push("is_periodic = ?"); values.push(is_periodic); }
+    if (start_time !== undefined) { fields.push("start_time = ?"); values.push(String(start_time).trim()); }
+    if (stop_time !== undefined) { fields.push("stop_time = ?"); values.push(String(stop_time).trim()); }
+    if (days_of_week !== undefined) { fields.push("days_of_week = ?"); values.push(days_of_week ? JSON.stringify(days_of_week) : null); }
+    if (brightness !== undefined) { fields.push("brightness = ?"); values.push(brightness); }
+    if (is_active !== undefined) { fields.push("is_active = ?"); values.push(is_active); }
 
     if (fields.length === 0) {
       return res.status(400).json({ error: "No fields to update" });
     }
 
-    fields.push(`updated_at = CURRENT_TIMESTAMP`);
-    values.push(req.params.id);
+    fields.push("updated_at = CURRENT_TIMESTAMP");
+    values.push(scheduleId);
 
-    const [result] = await pool.query(
+    await pool.query(
       `UPDATE schedules SET ${fields.join(", ")} WHERE id = ? AND deleted_at IS NULL`,
       values
     );
 
-    if (result.affectedRows === 0) {
-      return res.status(404).json({ error: "Schedule not found" });
-    }
-
-    const [updatedSchedule] = await pool.query("SELECT * FROM schedules WHERE id = ?", [req.params.id]);
+    const [updatedSchedule] = await pool.query("SELECT * FROM schedules WHERE id = ?", [scheduleId]);
     res.json(updatedSchedule[0]);
   } catch (err) {
     console.error("❌ Update schedule error:", err.message);
@@ -143,20 +230,32 @@ router.put("/:id", async (req, res) => {
   }
 });
 
-// ── DELETE /api/schedules/:id (soft delete) ──────────────────────────────────
+// ── DELETE /api/schedules/:id ────────────────────────────────────────────────
 
 router.delete("/:id", async (req, res) => {
+  const scheduleId = parsePositiveInt(req.params.id);
+  if (!scheduleId) {
+    return res.status(400).json({ error: "Invalid schedule ID" });
+  }
+
   try {
-    const [result] = await pool.query(
-      "DELETE FROM schedules WHERE id = ?",
-      [req.params.id]
+    const [existingRows] = await pool.query(
+      `SELECT s.id, l.installer, l.user_id
+       FROM schedules s
+       JOIN lights l ON s.light = l.id
+       WHERE s.id = ? AND s.deleted_at IS NULL`,
+      [scheduleId]
     );
 
-    if (result.affectedRows === 0) {
+    if (existingRows.length === 0) {
       return res.status(404).json({ error: "Schedule not found" });
     }
+    if (!canAccessLightRecord(req.user, existingRows[0])) {
+      return res.status(403).json({ error: "Not authorized to delete this schedule" });
+    }
 
-    res.json({ ok: true, deleted_id: req.params.id });
+    await pool.query("DELETE FROM schedules WHERE id = ?", [scheduleId]);
+    res.json({ ok: true, deleted_id: scheduleId });
   } catch (err) {
     console.error("❌ Delete schedule error:", err.message);
     res.status(500).json({ error: "Failed to delete schedule" });

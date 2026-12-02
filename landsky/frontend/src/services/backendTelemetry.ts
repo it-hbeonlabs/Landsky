@@ -1,12 +1,10 @@
 /**
  * Backend Telemetry Service
- * Fetches live telemetry from the custom Node.js backend (not Node-RED).
- * Routes: GET /smartlight/:deviceId/data  and  GET /smartlight/all-data
+ * Fetches live telemetry from the custom Node.js backend using authenticated requests.
  */
 
 import { ENDPOINTS } from '../config/endpoints';
-
-// ─── Types ────────────────────────────────────────────────────────────────────
+import { fetchWithAuth } from '../utils/api';
 
 export interface TelemetryValue {
   ts: number;
@@ -34,7 +32,6 @@ export interface TelemetryData {
   [key: string]: TelemetryValue[] | undefined;
 }
 
-// Raw flat JSON shape returned by the backend
 interface BackendPayload {
   brightness_percent?: number | null;
   output_current_mA?: number | null;
@@ -57,12 +54,6 @@ interface BackendPayload {
   device_id?: string;
 }
 
-// ─── Core Fetch ───────────────────────────────────────────────────────────────
-
-/**
- * Fetch telemetry for a specific device from the backend.
- * Returns {} gracefully if no data yet or on network error — never throws.
- */
 export async function fetchTelemetry(deviceId?: string): Promise<TelemetryData> {
   const base = ENDPOINTS.backend.base;
   const url = deviceId
@@ -71,13 +62,11 @@ export async function fetchTelemetry(deviceId?: string): Promise<TelemetryData> 
 
   let res: Response;
   try {
-    res = await fetch(url, { method: 'GET', headers: { Accept: 'application/json' } });
+    res = await fetchWithAuth(url, { method: 'GET', headers: { Accept: 'application/json' } });
   } catch {
-    // Network error (backend down, etc.) — return empty silently
     return {};
   }
 
-  // 204 = backend has not received any uplink yet
   if (res.status === 204) return {};
 
   if (!res.ok) {
@@ -96,15 +85,11 @@ export async function fetchTelemetry(deviceId?: string): Promise<TelemetryData> 
   return flatToTelemetryData(d);
 }
 
-/**
- * Fetch telemetry for ALL devices at once.
- * Returns a map of { deviceId → TelemetryData }.
- */
 export async function fetchAllTelemetry(): Promise<Record<string, TelemetryData>> {
   const base = ENDPOINTS.backend.base;
   let res: Response;
   try {
-    res = await fetch(`${base}/smartlight/all-data`, { headers: { Accept: 'application/json' } });
+    res = await fetchWithAuth(`${base}/smartlight/all-data`, { headers: { Accept: 'application/json' } });
   } catch {
     return {};
   }
@@ -127,8 +112,6 @@ export async function fetchAllTelemetry(): Promise<Record<string, TelemetryData>
   }
   return result;
 }
-
-// ─── Helpers ─────────────────────────────────────────────────────────────────
 
 function flatToTelemetryData(d: BackendPayload): TelemetryData {
   const ts = d.ts ?? Date.now();
@@ -160,7 +143,6 @@ function flatToTelemetryData(d: BackendPayload): TelemetryData {
   };
 }
 
-/** Safely extract the latest string value from a telemetry key. */
 export function tlv(data: TelemetryData | null, key: string, fallback = '–'): string {
   const arr = data?.[key];
   if (!arr?.length) return fallback;
@@ -168,5 +150,4 @@ export function tlv(data: TelemetryData | null, key: string, fallback = '–'): 
   return val === '–' || val === '' || val === null ? fallback : val;
 }
 
-// ─── Backward-compat re-exports (used by old imports) ────────────────────────
 export { fetchTelemetry as fetchNodeRedTelemetry };

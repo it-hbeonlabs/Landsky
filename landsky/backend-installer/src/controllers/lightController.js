@@ -1,16 +1,54 @@
 /**
- * Light Controller — Full CRUD with joined light_status data.
- * Converted for MySQL (using mysql2/promise)
+ * Light Controller — Full CRUD with joined light_status data,
+ * strict input validation, and organization/installer authorization.
  */
 
 const pool = require("../config/db");
-const { validateLightInput, sanitizeString } = require("../utils/security");
+const {
+  validateLightInput,
+  sanitizeString,
+  parsePositiveInt,
+  getOrgUserId,
+  canAccessLightRecord,
+  canAccessGatewayRecord,
+} = require("../utils/security");
+
+function isGatewayRowOnline(row) {
+  return row.gateway_id
+    ? Boolean(
+        row.gateway_connection_status === 1 ||
+          row.gateway_connection_status === true ||
+          row.gateway_connection_status === "on" ||
+          row.gateway_connection_status === "ON" ||
+          row.gateway_connection_status === "online" ||
+          row.gateway_connection_status === "Online"
+      )
+    : true;
+}
+
+async function verifyGatewayAccess(reqUser, parsedGatewayId) {
+  if (!parsedGatewayId) return { ok: true };
+  const [gwRows] = await pool.query(
+    `SELECT g.id, g.installed_by, u.parent_id AS installer_parent_id
+     FROM gateways g
+     LEFT JOIN users u ON u.id = g.installed_by
+     WHERE g.id = ?`,
+    [parsedGatewayId]
+  );
+  if (gwRows.length === 0) {
+    return { ok: false, status: 404, error: "Gateway not found" };
+  }
+  if (!canAccessGatewayRecord(reqUser, gwRows[0])) {
+    return { ok: false, status: 403, error: "Not authorized to assign this gateway" };
+  }
+  return { ok: true };
+}
 
 // ── GET all lights with status ───────────────────────────────────────────────
 
 const getAllLights = async (req, res) => {
   try {
-    const [rows] = await pool.query(`
+    let query = `
       SELECT l.*,
              g.name AS gateway_name,
              g.connection_status AS gateway_connection_status,
@@ -34,24 +72,26 @@ const getAllLights = async (req, res) => {
       FROM lights l
       LEFT JOIN light_status ls ON ls.light_id = l.id
       LEFT JOIN gateways g ON l.gateway_id = g.id
-      ORDER BY l.id
-    `);
+    `;
+    const values = [];
 
-    const formatted = rows.map((row) => {
-      const isGatewayOnline = row.gateway_id ? Boolean(
-        row.gateway_connection_status === 1 ||
-        row.gateway_connection_status === true ||
-        row.gateway_connection_status === 'on' ||
-        row.gateway_connection_status === 'ON' ||
-        row.gateway_connection_status === 'online' ||
-        row.gateway_connection_status === 'Online'
-      ) : true;
+    if (req.user.role === "user") {
+      query += " WHERE l.user_id = ?";
+      values.push(getOrgUserId(req.user));
+    } else if (req.user.role === "installer") {
+      query += " WHERE l.installer = ?";
+      values.push(req.user.id);
+    } else if (req.user.role !== "superadmin") {
+      return res.status(403).json({ error: "Insufficient permissions" });
+    }
 
-      return {
-        ...row,
-        connection_status: !isGatewayOnline ? 'off' : (row.connection_status || 'off'),
-      };
-    });
+    query += " ORDER BY l.id";
+    const [rows] = await pool.query(query, values);
+
+    const formatted = rows.map((row) => ({
+      ...row,
+      connection_status: !isGatewayRowOnline(row) ? "off" : row.connection_status || "off",
+    }));
 
     res.json(formatted);
   } catch (err) {
@@ -63,51 +103,52 @@ const getAllLights = async (req, res) => {
 // ── GET single light by ID ──────────────────────────────────────────────────
 
 const getLightById = async (req, res) => {
+  const lightId = parsePositiveInt(req.params.id);
+  if (!lightId) {
+    return res.status(400).json({ error: "Invalid light ID" });
+  }
+
   try {
-    const [rows] = await pool.query(`
-      SELECT l.*,
-             g.name AS gateway_name,
-             g.connection_status AS gateway_connection_status,
-             ls.brightness_percent,
-             ls.fault_status    AS status_fault,
-             ls.input_current_mA,
-             ls.input_frequency_Hz,
-             ls.input_power_W,
-             ls.input_voltage_V,
-             ls.internal_temp_AD,
-             ls.internal_temp_C,
-             ls.lamp_on_time_hours,
-             ls.led_mode,
-             ls.led_power_W,
-             ls.operating_time_hours,
-             ls.output_current_mA,
-             ls.output_voltage_V,
-             ls.power_factor,
-             ls.relay_state,
-             ls.total_power_saved_kwh
-      FROM lights l
-      LEFT JOIN light_status ls ON ls.light_id = l.id
-      LEFT JOIN gateways g ON l.gateway_id = g.id
-      WHERE l.id = ?
-    `, [req.params.id]);
+    const [rows] = await pool.query(
+      `SELECT l.*,
+              g.name AS gateway_name,
+              g.connection_status AS gateway_connection_status,
+              ls.brightness_percent,
+              ls.fault_status    AS status_fault,
+              ls.input_current_mA,
+              ls.input_frequency_Hz,
+              ls.input_power_W,
+              ls.input_voltage_V,
+              ls.internal_temp_AD,
+              ls.internal_temp_C,
+              ls.lamp_on_time_hours,
+              ls.led_mode,
+              ls.led_power_W,
+              ls.operating_time_hours,
+              ls.output_current_mA,
+              ls.output_voltage_V,
+              ls.power_factor,
+              ls.relay_state,
+              ls.total_power_saved_kwh
+       FROM lights l
+       LEFT JOIN light_status ls ON ls.light_id = l.id
+       LEFT JOIN gateways g ON l.gateway_id = g.id
+       WHERE l.id = ?`,
+      [lightId]
+    );
 
     if (rows.length === 0) {
       return res.status(404).json({ error: "Light not found" });
     }
 
     const row = rows[0];
-    const isGatewayOnline = row.gateway_id ? Boolean(
-      row.gateway_connection_status === 1 ||
-      row.gateway_connection_status === true ||
-      row.gateway_connection_status === 'on' ||
-      row.gateway_connection_status === 'ON' ||
-      row.gateway_connection_status === 'online' ||
-      row.gateway_connection_status === 'Online'
-    ) : true;
+    if (!canAccessLightRecord(req.user, row)) {
+      return res.status(403).json({ error: "Not authorized to access this light" });
+    }
 
     res.json({
       ...row,
-      connection_status: !isGatewayOnline ? 'off' : (row.connection_status || 'off'),
+      connection_status: !isGatewayRowOnline(row) ? "off" : row.connection_status || "off",
     });
   } catch (err) {
     console.error("❌ getLightById error:", err.message);
@@ -118,63 +159,60 @@ const getLightById = async (req, res) => {
 // ── POST create light ────────────────────────────────────────────────────────
 
 const createLight = async (req, res) => {
-  const {
-    name, serial_number, pole_number,
-    latitude, longitude, installer, user_id, gateway_id
-  } = req.body;
+  const { name, serial_number, pole_number, latitude, longitude, installer, user_id, gateway_id } = req.body || {};
 
   if (!serial_number || latitude === undefined || longitude === undefined) {
     return res.status(400).json({ error: "serial_number, latitude, and longitude are required" });
   }
 
-  // Strict server-side input validation (Finding 008)
   const validation = validateLightInput({
     name,
     serial_number,
     pole_number,
     latitude,
     longitude,
-    gateway_id
+    gateway_id,
   });
 
   if (!validation.valid) {
     return res.status(400).json({
       error: validation.errors[0],
-      errors: validation.errors
+      errors: validation.errors,
     });
   }
 
   try {
-    const installerId = installer || (req.user && req.user.id) || 1;
-    
-    // Determine the main organization ID (user_id)
-    let defaultUserId = 1;
-    if (req.user) {
-      defaultUserId = req.user.parent_id === null ? req.user.id : req.user.parent_id;
+    const parsedGatewayId = gateway_id ? parsePositiveInt(gateway_id) : null;
+    const gwCheck = await verifyGatewayAccess(req.user, parsedGatewayId);
+    if (!gwCheck.ok) {
+      return res.status(gwCheck.status).json({ error: gwCheck.error });
     }
-    const userId = user_id || defaultUserId;
 
-    // MySQL doesn't support RETURNING, so we grab the insertId and SELECT it
+    const isSuperadmin = req.user.role === "superadmin";
+    const installerId = isSuperadmin && parsePositiveInt(installer) ? parsePositiveInt(installer) : req.user.id;
+    const defaultOrgId = getOrgUserId(req.user);
+    const userId = isSuperadmin && parsePositiveInt(user_id) ? parsePositiveInt(user_id) : defaultOrgId;
+
     const normalizedName = name ? sanitizeString(name).toLowerCase() : null;
-    const [result] = await pool.query(`
-      INSERT INTO lights (name, serial_number, pole_number, latitude, longitude, installer, user_id, gateway_id)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-    `, [
-      normalizedName,
-      String(serial_number).trim(),
-      pole_number ? String(pole_number).trim() : "0000",
-      Number(latitude),
-      Number(longitude),
-      installerId,
-      userId,
-      gateway_id ? Number(gateway_id) : null,
-    ]);
+    const [result] = await pool.query(
+      `INSERT INTO lights (name, serial_number, pole_number, latitude, longitude, installer, user_id, gateway_id)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+      [
+        normalizedName,
+        String(serial_number).trim(),
+        pole_number ? String(pole_number).trim() : "0000",
+        Number(latitude),
+        Number(longitude),
+        installerId,
+        userId,
+        parsedGatewayId,
+      ]
+    );
 
     const [newLight] = await pool.query("SELECT * FROM lights WHERE id = ?", [result.insertId]);
-
     res.status(201).json(newLight[0]);
   } catch (err) {
-    if (err.code === "ER_DUP_ENTRY" || err.errno === 1062) { // MySQL unique violation
+    if (err.code === "ER_DUP_ENTRY" || err.errno === 1062) {
       return res.status(409).json({ error: "Serial number already exists" });
     }
     console.error("❌ createLight error:", err.message);
@@ -185,22 +223,26 @@ const createLight = async (req, res) => {
 // ── PUT update light ─────────────────────────────────────────────────────────
 
 const updateLight = async (req, res) => {
-  const { name, serial_number, pole_number, latitude, longitude, connection_status, fault_status, gateway_id } = req.body;
+  const lightId = parsePositiveInt(req.params.id);
+  if (!lightId) {
+    return res.status(400).json({ error: "Invalid light ID" });
+  }
 
-  // Strict server-side input validation (Finding 008)
+  const { name, serial_number, pole_number, latitude, longitude, connection_status, fault_status, gateway_id } = req.body || {};
+
   const validation = validateLightInput({
     name,
     serial_number,
     pole_number,
     latitude,
     longitude,
-    gateway_id
+    gateway_id,
   });
 
   if (!validation.valid) {
     return res.status(400).json({
       error: validation.errors[0],
-      errors: validation.errors
+      errors: validation.errors,
     });
   }
 
@@ -213,40 +255,47 @@ const updateLight = async (req, res) => {
   }
 
   try {
+    const [existingRows] = await pool.query("SELECT id, installer, user_id FROM lights WHERE id = ?", [lightId]);
+    if (existingRows.length === 0) {
+      return res.status(404).json({ error: "Light not found" });
+    }
+    if (!canAccessLightRecord(req.user, existingRows[0])) {
+      return res.status(403).json({ error: "Not authorized to update this light" });
+    }
+
     const fields = [];
     const values = [];
 
-    if (name !== undefined) { fields.push(`name = ?`); values.push(name ? sanitizeString(name).toLowerCase() : null); }
-    if (serial_number !== undefined) { fields.push(`serial_number = ?`); values.push(String(serial_number).trim()); }
-    if (pole_number !== undefined) { fields.push(`pole_number = ?`); values.push(String(pole_number).trim()); }
-    if (latitude !== undefined) { fields.push(`latitude = ?`); values.push(Number(latitude)); }
-    if (longitude !== undefined) { fields.push(`longitude = ?`); values.push(Number(longitude)); }
-    if (connection_status !== undefined) { fields.push(`connection_status = ?`); values.push(connection_status); }
-    if (fault_status !== undefined) { fields.push(`fault_status = ?`); values.push(fault_status); }
-    if (gateway_id !== undefined) { fields.push(`gateway_id = ?`); values.push(gateway_id === "" || gateway_id === null ? null : Number(gateway_id)); }
+    if (name !== undefined) { fields.push("name = ?"); values.push(name ? sanitizeString(name).toLowerCase() : null); }
+    if (serial_number !== undefined) { fields.push("serial_number = ?"); values.push(String(serial_number).trim()); }
+    if (pole_number !== undefined) { fields.push("pole_number = ?"); values.push(String(pole_number).trim()); }
+    if (latitude !== undefined) { fields.push("latitude = ?"); values.push(Number(latitude)); }
+    if (longitude !== undefined) { fields.push("longitude = ?"); values.push(Number(longitude)); }
+    if (connection_status !== undefined) { fields.push("connection_status = ?"); values.push(connection_status); }
+    if (fault_status !== undefined) { fields.push("fault_status = ?"); values.push(fault_status); }
+    if (gateway_id !== undefined) {
+      const parsedGwId = gateway_id === "" || gateway_id === null ? null : parsePositiveInt(gateway_id);
+      const gwCheck = await verifyGatewayAccess(req.user, parsedGwId);
+      if (!gwCheck.ok) {
+        return res.status(gwCheck.status).json({ error: gwCheck.error });
+      }
+      fields.push("gateway_id = ?");
+      values.push(parsedGwId);
+    }
 
     if (fields.length === 0) {
       return res.status(400).json({ error: "No fields to update" });
     }
 
-    fields.push(`updated_at = CURRENT_TIMESTAMP`);
-    values.push(req.params.id);
+    fields.push("updated_at = CURRENT_TIMESTAMP");
+    values.push(lightId);
 
-    const [result] = await pool.query(
-      `UPDATE lights SET ${fields.join(", ")} WHERE id = ?`,
-      values
-    );
+    await pool.query(`UPDATE lights SET ${fields.join(", ")} WHERE id = ?`, values);
 
-    if (result.affectedRows === 0) {
-      return res.status(404).json({ error: "Light not found" });
-    }
-
-    // Fetch the updated record since MySQL lacks RETURNING
-    const [updatedLight] = await pool.query("SELECT * FROM lights WHERE id = ?", [req.params.id]);
-
+    const [updatedLight] = await pool.query("SELECT * FROM lights WHERE id = ?", [lightId]);
     res.json(updatedLight[0]);
   } catch (err) {
-    if (err.code === "ER_DUP_ENTRY" || err.errno === 1062) { 
+    if (err.code === "ER_DUP_ENTRY" || err.errno === 1062) {
       return res.status(409).json({ error: "Serial number already exists" });
     }
     console.error("❌ updateLight error:", err.message);
@@ -257,8 +306,12 @@ const updateLight = async (req, res) => {
 // ── PATCH location only ──────────────────────────────────────────────────────
 
 const patchLightLocation = async (req, res) => {
-  const { latitude, longitude } = req.body;
+  const lightId = parsePositiveInt(req.params.id);
+  if (!lightId) {
+    return res.status(400).json({ error: "Invalid light ID" });
+  }
 
+  const { latitude, longitude } = req.body || {};
   if (latitude == null || longitude == null) {
     return res.status(400).json({ error: "latitude and longitude are required" });
   }
@@ -270,19 +323,22 @@ const patchLightLocation = async (req, res) => {
   }
 
   try {
-    const [result] = await pool.query(`
-      UPDATE lights
-      SET latitude = ?, longitude = ?, updated_at = CURRENT_TIMESTAMP
-      WHERE id = ?
-    `, [lat, lng, req.params.id]);
-
-    if (result.affectedRows === 0) {
+    const [existingRows] = await pool.query("SELECT id, installer, user_id FROM lights WHERE id = ?", [lightId]);
+    if (existingRows.length === 0) {
       return res.status(404).json({ error: "Light not found" });
     }
+    if (!canAccessLightRecord(req.user, existingRows[0])) {
+      return res.status(403).json({ error: "Not authorized to update this light" });
+    }
 
-    // Fetch the updated record
-    const [updatedLight] = await pool.query("SELECT * FROM lights WHERE id = ?", [req.params.id]);
+    await pool.query(
+      `UPDATE lights
+       SET latitude = ?, longitude = ?, updated_at = CURRENT_TIMESTAMP
+       WHERE id = ?`,
+      [lat, lng, lightId]
+    );
 
+    const [updatedLight] = await pool.query("SELECT * FROM lights WHERE id = ?", [lightId]);
     res.json(updatedLight[0]);
   } catch (err) {
     console.error("❌ patchLightLocation error:", err.message);
@@ -293,20 +349,26 @@ const patchLightLocation = async (req, res) => {
 // ── DELETE light ─────────────────────────────────────────────────────────────
 
 const deleteLight = async (req, res) => {
+  const lightId = parsePositiveInt(req.params.id);
+  if (!lightId) {
+    return res.status(400).json({ error: "Invalid light ID" });
+  }
+
   try {
-    // Select the record first so we can return the data (MySQL lacks RETURNING)
     const [rows] = await pool.query(
-      "SELECT id, name, serial_number FROM lights WHERE id = ?",
-      [req.params.id]
+      "SELECT id, name, serial_number, installer, user_id FROM lights WHERE id = ?",
+      [lightId]
     );
 
     if (rows.length === 0) {
       return res.status(404).json({ error: "Light not found" });
     }
+    if (!canAccessLightRecord(req.user, rows[0])) {
+      return res.status(403).json({ error: "Not authorized to delete this light" });
+    }
 
-    await pool.query("DELETE FROM lights WHERE id = ?", [req.params.id]);
-
-    res.json({ ok: true, deleted: rows[0] });
+    await pool.query("DELETE FROM lights WHERE id = ?", [lightId]);
+    res.json({ ok: true, deleted: { id: rows[0].id, name: rows[0].name, serial_number: rows[0].serial_number } });
   } catch (err) {
     console.error("❌ deleteLight error:", err.message);
     res.status(500).json({ error: "Failed to delete light" });

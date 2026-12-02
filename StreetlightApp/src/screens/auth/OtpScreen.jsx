@@ -65,7 +65,7 @@ const OtpScreen = ({ navigation, route }) => {
       }
 
       // 1. Verify the OTP against the backend (for registration):
-      const otpResult = await verifyOtp(email, otp);
+      const otpResult = await verifyOtp(email, otp, 'register');
       if (!otpResult.success) {
         setError(otpResult.error || t('invalidOtp') || 'Invalid OTP.');
         setLoading(false);
@@ -146,9 +146,14 @@ const OtpScreen = ({ navigation, route }) => {
               <CustomInput
                 label={t('otpLabel') || 'ONE-TIME PASSWORD'}
                 value={otp}
-                onChangeText={(text) => setOtp(text.replace(/[^0-9]/g, '').slice(0, 6))}
+                onChangeText={(text) => {
+                  setError('');
+                  setOtp(text.replace(/[^0-9]/g, '').slice(0, 6));
+                }}
                 placeholder={t('otpPlaceholder') || 'Enter 6-digit'}
                 keyboardType="number-pad"
+                autoComplete="one-time-code"
+                textContentType="oneTimeCode"
                 style={styles.otpInputContainer}
               />
             </View>
@@ -157,7 +162,7 @@ const OtpScreen = ({ navigation, route }) => {
               title={isForgotPassword ? (t('submit') || 'Submit') : (t('verifyAndRegister') || 'Verify & Register')}
               onPress={handleVerify}
               loading={loading}
-              disabled={isSending || !!error}
+              disabled={isSending}
               style={styles.verifyButton}
             />
           </View>

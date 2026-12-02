@@ -1,13 +1,13 @@
 import { SERVER_IP } from '../config/endpoints';
-import React, { useState } from 'react';
+import React, { useState, useEffect, useCallback } from 'react';
 import {
   Sun, User, Lock, Save, Shield,
-  Clock, Send, CheckCircle
+  Clock, Send, CheckCircle, LogOut
 } from 'lucide-react';
 import { useAppStore } from '../store/useAppStore';
 
-
 import { fetchWithAuth } from '../utils/api';
+import { validatePasswordStrength } from '../utils/security';
 import { AddLightModal } from '../components/AddLightModal';
 
 function SectionCard({ title, icon, children }: { title: string; icon: React.ReactNode; children: React.ReactNode }) {
@@ -72,7 +72,6 @@ export function Settings() {
     return str.slice(0, 2).toUpperCase();
   };
 
-  // Add dummy variables for devops script
   const [addLightOpen, setAddLightOpen] = useState(false);
   const [saved, setSaved] = useState(false);
   const handleSave = () => { setSaved(true); setTimeout(() => setSaved(false), 2000); };
@@ -90,37 +89,82 @@ export function Settings() {
   const [profileStatus, setProfileStatus] = useState<{type: 'error' | 'success', msg: string} | null>(null);
   const [isUpdatingProfile, setIsUpdatingProfile] = useState(false);
 
+  // Active sessions state (Finding 013)
+  const [sessions, setSessions] = useState<Array<{
+    session_id: string;
+    ip_address?: string | null;
+    user_agent?: string | null;
+    last_seen_at?: string;
+    is_current?: boolean;
+  }>>([]);
+
+  const fetchSessions = useCallback(async () => {
+    try {
+      const res = await fetchWithAuth(`${SERVER_IP}/api/auth/sessions`);
+      if (res.ok) {
+        const data = await res.json();
+        if (Array.isArray(data.sessions)) {
+          setSessions(data.sessions);
+        }
+      }
+    } catch (_) {}
+  }, []);
+
+  useEffect(() => {
+    fetchSessions();
+  }, [fetchSessions]);
+
   React.useEffect(() => {
     if (email) {
       setNewEmail(email);
     }
   }, [email]);
 
+  const handleRevokeSession = async (sessionId: string, isCurrent?: boolean) => {
+    try {
+      const res = await fetchWithAuth(`${SERVER_IP}/api/auth/sessions/${encodeURIComponent(sessionId)}`, {
+        method: 'DELETE',
+      });
+      if (res.ok) {
+        if (isCurrent) {
+          logout();
+        } else {
+          fetchSessions();
+        }
+      }
+    } catch (_) {}
+  };
+
+  const handleTerminateAllSessions = async () => {
+    if (!window.confirm('Sign out of all active devices and sessions?')) return;
+    try {
+      const res = await fetchWithAuth(`${SERVER_IP}/api/auth/terminate-sessions`, { method: 'POST' });
+      if (res.ok) {
+        logout();
+      }
+    } catch (_) {}
+  };
+
   const handleChangePassword = async (e: React.FormEvent) => {
     e.preventDefault();
     setPasswordStatus(null);
-    
+
     if (!currentPassword || !newPassword || !confirmPassword) {
       setPasswordStatus({ type: 'error', msg: 'Please fill in all password fields' });
       return;
     }
-    
+
     if (newPassword !== confirmPassword) {
       setPasswordStatus({ type: 'error', msg: 'New passwords do not match' });
       return;
     }
 
     // Strong password validation (Finding 012)
-    if (
-      newPassword.length < 8 ||
-      !/[A-Z]/.test(newPassword) ||
-      !/[a-z]/.test(newPassword) ||
-      !/[0-9]/.test(newPassword) ||
-      !/[!@#$%^&*()_+\-=\[\]{};':"\\|,.<>\/?`~]/.test(newPassword)
-    ) {
+    const passCheck = validatePasswordStrength(newPassword);
+    if (!passCheck.valid) {
       setPasswordStatus({
         type: 'error',
-        msg: 'New password must be at least 8 characters and include uppercase, lowercase, a number, and a special character.'
+        msg: passCheck.message || 'New password does not meet complexity requirements.'
       });
       return;
     }
@@ -143,11 +187,16 @@ export function Settings() {
 
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || 'Failed to change password');
-      
-      setPasswordStatus({ type: 'success', msg: 'Password updated successfully!' });
+
+      if (data.access_token && data.refresh_token) {
+        useAppStore.setState({ token: data.access_token, refreshToken: data.refresh_token });
+      }
+
+      setPasswordStatus({ type: 'success', msg: 'Password updated successfully! Prior sessions revoked.' });
       setCurrentPassword('');
       setNewPassword('');
       setConfirmPassword('');
+      fetchSessions();
     } catch (err: any) {
       setPasswordStatus({ type: 'error', msg: err.message });
     } finally {
@@ -158,7 +207,7 @@ export function Settings() {
   const handleUpdateProfile = async (e: React.FormEvent) => {
     e.preventDefault();
     setProfileStatus(null);
-    
+
     if (!newUsername && !newEmail) {
       setProfileStatus({ type: 'error', msg: 'Please provide a username or email to update' });
       return;
@@ -178,7 +227,7 @@ export function Settings() {
 
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || 'Failed to update profile');
-      
+
       await useAppStore.getState().fetchCurrentUser();
       setProfileStatus({ type: 'success', msg: 'Profile updated successfully!' });
     } catch (err: any) {
@@ -211,7 +260,7 @@ export function Settings() {
 
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || 'Failed to broadcast delay');
-      
+
       alert(data.message || 'Broadcast initiated successfully!');
     } catch (err: any) {
       alert(`Error broadcasting delay: ${err.message}`);
@@ -222,7 +271,6 @@ export function Settings() {
 
   return (
     <div className="space-y-6 max-w-4xl">
-      {/* Page header */}
       <div>
         <h2 className="text-2xl font-bold">Settings</h2>
         <p className="text-sm text-[var(--text-secondary)] mt-0.5">Manage your account, devices, and platform preferences</p>
@@ -236,7 +284,7 @@ export function Settings() {
           value={isDarkMode}
           onChange={toggleTheme}
         />
-       
+
         <ToggleRow
           label="Alert Notifications"
           sub="Show alert badges in the topbar"
@@ -264,14 +312,47 @@ export function Settings() {
           <InfoRow label="Access Level"  value={role === 'superadmin' ? 'Full Access' : role === 'installer' ? 'Installer Access' : 'User Access'} />
           <InfoRow label="Session"       value="Active" />
         </div>
-        <div className="flex gap-3 mt-4">
+        <div className="flex flex-wrap gap-3 mt-4">
           <button
             onClick={logout}
             className="px-4 py-2 rounded-xl border border-error/30 text-error bg-error/5 hover:bg-error/10 text-sm font-bold transition-colors flex items-center gap-2"
           >
             <Lock className="w-4 h-4" /> Sign Out
           </button>
+          <button
+            onClick={handleTerminateAllSessions}
+            className="px-4 py-2 rounded-xl border border-warning/30 text-warning bg-warning/5 hover:bg-warning/10 text-sm font-bold transition-colors flex items-center gap-2"
+          >
+            <LogOut className="w-4 h-4" /> Sign Out All Devices
+          </button>
         </div>
+
+        {sessions.length > 0 && (
+          <div className="mt-6 pt-6 border-t border-[var(--panel-border)]">
+            <h4 className="text-sm font-bold mb-3">Active Sessions ({sessions.length})</h4>
+            <div className="space-y-2">
+              {sessions.map((s) => (
+                <div key={s.session_id} className="flex items-center justify-between gap-3 p-3 rounded-xl bg-black/5 dark:bg-white/5 border border-[var(--panel-border)] text-xs">
+                  <div className="min-w-0">
+                    <div className="font-semibold truncate">
+                      {s.is_current ? 'Current Session' : 'Remote Session'} {s.ip_address ? `(${s.ip_address})` : ''}
+                    </div>
+                    <div className="text-[var(--text-secondary)] truncate">
+                      {s.user_agent || 'Client Device'}
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => handleRevokeSession(s.session_id, s.is_current)}
+                    className="px-3 py-1 rounded-lg border border-error/30 text-error hover:bg-error/10 font-bold shrink-0"
+                  >
+                    Revoke
+                  </button>
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
 
         <div className="mt-8 pt-6 border-t border-[var(--panel-border)]">
           <h4 className="text-sm font-bold mb-4">Update Profile details</h4>
@@ -327,7 +408,7 @@ export function Settings() {
             </label>
             <input
               type="password"
-              autoComplete="off"
+              autoComplete="current-password"
               value={currentPassword}
               onChange={(e) => setCurrentPassword(e.target.value)}
               placeholder="Enter Current Password"
@@ -340,14 +421,14 @@ export function Settings() {
             </label>
             <input
               type="password"
-              autoComplete="off"
+              autoComplete="new-password"
               value={newPassword}
               onChange={(e) => setNewPassword(e.target.value)}
-              placeholder="Enter New Password (min 8 chars)"
+              placeholder="Enter New Password (min 12 chars)"
               className="w-full bg-black/5 dark:bg-white/5 border border-[var(--panel-border)] rounded-xl px-4 py-2 text-sm focus:outline-none focus:border-primary transition-colors"
             />
             <p className="text-[10px] text-[var(--text-secondary)] mt-1">
-              Min 8 characters with uppercase, lowercase, number & special character.
+              Min 12 characters with uppercase, lowercase, number &amp; special character.
             </p>
           </div>
           <div>
@@ -356,7 +437,7 @@ export function Settings() {
             </label>
             <input
               type="password"
-              autoComplete="off"
+              autoComplete="new-password"
               value={confirmPassword}
               onChange={(e) => setConfirmPassword(e.target.value)}
               placeholder="Confirm New Password"
@@ -380,14 +461,11 @@ export function Settings() {
         </form>
       </SectionCard>
 
-      {/* ── Devices ────────────────────────────────────────────────────────── */}
-     
-
       {/* ── Global Controls ────────────────────────────────────────────────── */}
       <SectionCard title="Global Light Settings" icon={<Clock className="w-5 h-5" />}>
         <div className="flex flex-col gap-4">
           <div className="text-sm text-[var(--text-secondary)]">
-            Set a transmission delay parameter for all lights in the network. 
+            Set a transmission delay parameter for all lights in the network.
           </div>
           <div className="flex items-center gap-3">
             <div className="flex-1">
@@ -419,9 +497,6 @@ export function Settings() {
           </div>
         </div>
       </SectionCard>
-
-      {/* ── Data & Privacy ─────────────────────────────────────────────────── */}
-  
 
       {/* ── Save bar ───────────────────────────────────────────────────────── */}
       <div className="flex items-center justify-between p-4 glass-panel rounded-xl border glowing-border">

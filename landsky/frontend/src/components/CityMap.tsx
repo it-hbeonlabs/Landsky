@@ -4,6 +4,7 @@ import { X, MapPin, Wifi, WifiOff, Navigation } from 'lucide-react';
 import { fetchNodeRedTelemetry, tlv } from '../services/nodeRedTelemetry';
 import { useAppStore } from '../store/useAppStore';
 import { LightsData } from './LightsData';
+import { escapeHtml } from '../utils/security';
 
 interface CityMapProps {
   isOpen: boolean;
@@ -179,9 +180,9 @@ export function CityMap({ isOpen, onClose }: CityMapProps) {
         const popupVal    = isDarkMode ? '#e2e8f0' : '#1e293b';
 
         const extraRows = [
-          ['Gateway', dev.label],
-          ['Brightness', `${dev.brightness}%`],
-          ['Power', `${dev.power} W`],
+          ['Gateway', escapeHtml(dev.label)],
+          ['Brightness', `${escapeHtml(dev.brightness)}%`],
+          ['Power', `${escapeHtml(dev.power)} W`],
         ];
 
         const extraHtml = extraRows
@@ -195,11 +196,11 @@ export function CityMap({ isOpen, onClose }: CityMapProps) {
 
         const popupHtml = `
           <div style="font-family:monospace;min-width:220px;padding:4px 0;background:${popupBg};">
-            <div style="font-size:16px;font-weight:700;color:${colour};margin-bottom:6px;">${dev.id}</div>
-            <div style="font-size:11px;color:${popupSub};margin-bottom:8px;line-height:1.4;">${dev.label}</div>
+            <div style="font-size:16px;font-weight:700;color:${colour};margin-bottom:6px;">${escapeHtml(dev.id)}</div>
+            <div style="font-size:11px;color:${popupSub};margin-bottom:8px;line-height:1.4;">${escapeHtml(dev.label)}</div>
             <div style="display:flex;justify-content:space-between;font-size:12px;padding:4px 0;border-top:1px solid ${popupBorder};">
               <span style="color:${popupSub}">Type</span>
-              <span style="color:${colour};font-weight:600;text-transform:uppercase;">${dev.type}</span>
+              <span style="color:${colour};font-weight:600;text-transform:uppercase;">${escapeHtml(dev.type)}</span>
             </div>
             ${extraHtml}
             <div style="display:flex;justify-content:space-between;font-size:12px;padding:4px 0;border-top:1px solid ${popupBorder};">

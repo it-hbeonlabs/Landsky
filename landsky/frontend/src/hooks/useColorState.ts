@@ -1,5 +1,6 @@
 import { useState, useEffect, useCallback } from 'react';
 import { ENDPOINTS } from '../config/endpoints';
+import { fetchWithAuth } from '../utils/api';
 
 export interface ColorState {
   device_id: string;
@@ -17,7 +18,7 @@ export function useColorState(deviceId?: string | null) {
     setIsLoading(true);
     setError(null);
     try {
-      const res = await fetch(`${ENDPOINTS.backend.base}/smartlight/${deviceId}/color-state`);
+      const res = await fetchWithAuth(`${ENDPOINTS.backend.base}/smartlight/${encodeURIComponent(deviceId)}/color-state`);
       if (!res.ok) {
         throw new Error(`HTTP ${res.status}`);
       }
@@ -35,8 +36,7 @@ export function useColorState(deviceId?: string | null) {
 
   useEffect(() => {
     setTimeout(fetchColorState, 0);
-    
-    // Poll every 30 seconds to stay updated
+
     const interval = setInterval(fetchColorState, 30000);
     return () => clearInterval(interval);
   }, [fetchColorState]);

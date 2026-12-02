@@ -88,11 +88,6 @@ export const LoginScreen = () => {
     }
   };
 
-  const fillTestCredentials = () => {
-    setLoginId('rohit');
-    setPassword('Rohit123');
-  };
-
   return (
     <SafeAreaView style={styles.container}>
       {/* Top Bar for Language Selector */}

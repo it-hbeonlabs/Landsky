@@ -88,6 +88,15 @@ const MapScreen = ({ route, navigation }) => {
 
         window.markers = [];
 
+        function escapeHtml(str) {
+          return String(str == null ? '' : str)
+            .replace(/&/g, '&amp;')
+            .replace(/</g, '&lt;')
+            .replace(/>/g, '&gt;')
+            .replace(/"/g, '&quot;')
+            .replace(/'/g, '&#39;');
+        }
+
         window.updateMapData = function(lightDataStr, firstLoad) {
           const lightData = JSON.parse(lightDataStr);
           const bounds = L.latLngBounds();
@@ -115,8 +124,8 @@ const MapScreen = ({ route, navigation }) => {
               icon: customIcon
             }).addTo(map);
             
-            // Add popup
-            marker.bindPopup('<b>' + (light.name || light.id) + '</b><br>Status: ' + (isOnline ? 'Online' : 'Offline'));
+            // Add popup with HTML escaping
+            marker.bindPopup('<b>' + escapeHtml(light.name || light.id) + '</b><br>Status: ' + (isOnline ? 'Online' : 'Offline'));
             
             window.markers.push(marker);
             bounds.extend([light.latitude, light.longitude]);

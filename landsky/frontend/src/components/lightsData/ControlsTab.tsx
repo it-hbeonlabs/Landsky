@@ -4,6 +4,7 @@ import { Power, Settings2, AlertTriangle, Sun, Snowflake, RefreshCw } from 'luci
 import { useColorState } from '../../hooks/useColorState';
 import type { TelemetryData } from '../../services/backendTelemetry';
 import { tlv } from '../../hooks/useTelemetry';
+import { fetchWithAuth } from '../../utils/api';
 
 interface ControlsTabProps {
   deviceId?: string | null;
@@ -33,7 +34,7 @@ export function ControlsTab({ ctrl, deviceId, dbId, telemetry }: ControlsTabProp
     const fetchLastDim = async () => {
       try {
         
-        const res = await fetch(`${SERVER_IP}/api/action-logs?light_id=${dbId}&limit=1`);
+        const res = await fetchWithAuth(`${SERVER_IP}/api/action-logs?light_id=${encodeURIComponent(String(dbId))}&limit=1`);
         if (!res.ok) return;
         const logs = await res.json();
         if (logs.length > 0 && logs[0].dim_value != null) {

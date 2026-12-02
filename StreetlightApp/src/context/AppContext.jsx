@@ -8,6 +8,7 @@ import {
   apiLogout,
   apiGetProfile,
   apiUpdateUser,
+  apiChangePassword,
   apiDeleteUser,
   apiFetchAlerts,
   apiAcknowledgeAlert,
@@ -458,8 +459,8 @@ export const AppProvider = ({ children }) => {
     return await apiSendOtp(email);
   };
 
-  const verifyOtp = async (email, otp) => {
-    return await apiVerifyOtp(email, otp);
+  const verifyOtp = async (email, otp, type = 'register') => {
+    return await apiVerifyOtp(email, otp, type);
   };
 
   const registerUser = async (firstName, lastName, username, email, phone, departmentName, password, role, parentEmail) => {
@@ -529,6 +530,7 @@ export const AppProvider = ({ children }) => {
     const backendFields = {};
     if (updatedDetails.firstName !== undefined) backendFields.first_name = updatedDetails.firstName;
     if (updatedDetails.lastName !== undefined) backendFields.last_name = updatedDetails.lastName;
+    if (updatedDetails.username !== undefined) backendFields.username = updatedDetails.username;
     if (updatedDetails.phone !== undefined) backendFields.phone = updatedDetails.phone;
     if (updatedDetails.email !== undefined) backendFields.email = updatedDetails.email;
     if (updatedDetails.password !== undefined) backendFields.password = updatedDetails.password;
@@ -550,6 +552,11 @@ export const AppProvider = ({ children }) => {
       storeUser(updated); // persist locally
       return updated;
     });
+  };
+
+  const changePassword = async (currentPassword, newPassword) => {
+    if (!user?.id) return { success: false, error: 'Not authenticated' };
+    return await apiChangePassword(user.id, currentPassword, newPassword);
   };
 
   // ── Streetlight / Gateway CRUD (Backend-connected) ─────────────────────
@@ -1067,6 +1074,7 @@ export const AppProvider = ({ children }) => {
         logout,
         deleteUserAccount,
         updateUser,
+        changePassword,
         addStreetlight,
         toggleStreetlight,
         updateStreetlightBrightness,
