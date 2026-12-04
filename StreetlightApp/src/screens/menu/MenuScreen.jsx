@@ -11,6 +11,7 @@ import { Ionicons } from '@expo/vector-icons';
 import { useNavigation } from '@react-navigation/native';
 import { useTranslation } from '../../context/LanguageContext';
 import { useTheme } from '../../context/ThemeContext';
+import { useApp } from '../../context/AppContext';
 import { Spacing } from '../../constants/spacing';
 import { Typography } from '../../constants/typography';
 import { Roundness } from '../../constants/layout';
@@ -19,6 +20,10 @@ export const MenuScreen = () => {
   const navigation = useNavigation();
   const { t } = useTranslation();
   const { colors, isDark } = useTheme();
+  const { user } = useApp();
+
+  const roleLower = String(user?.role || '').toLowerCase().trim();
+  const isInstaller = roleLower === 'installer';
 
   const styles = getStyles(colors);
 
@@ -103,23 +108,43 @@ export const MenuScreen = () => {
           <Ionicons name="chevron-forward" size={20} color={colors.textMuted} style={styles.arrowIcon} />
         </Pressable>
 
-        {/* Team Card */}
-        <Pressable
-          style={({ pressed }) => [
-            styles.card,
-            pressed && styles.cardPressed,
-          ]}
-          onPress={() => navigation.navigate('TeamScreen')}
-        >
-          <View style={styles.iconContainer}>
-            <Ionicons name="people-outline" size={26} color="#64748B" />
-          </View>
-          <View style={styles.cardDetails}>
-            <Text style={styles.cardTitle}>{t('team', { defaultValue: 'Team' })}</Text>
-            <Text style={styles.cardSub}>{t('manageTeam', { defaultValue: 'Manage users, installers, and pending approvals.' })}</Text>
-          </View>
-          <Ionicons name="chevron-forward" size={20} color={colors.textMuted} style={styles.arrowIcon} />
-        </Pressable>
+        {isInstaller ? (
+          /* Allotted Zone Card */
+          <Pressable
+            style={({ pressed }) => [
+              styles.card,
+              pressed && styles.cardPressed,
+            ]}
+            onPress={() => navigation.navigate('AllottedZoneScreen')}
+          >
+            <View style={styles.iconContainer}>
+              <Ionicons name="location-outline" size={26} color="#64748B" />
+            </View>
+            <View style={styles.cardDetails}>
+              <Text style={styles.cardTitle}>{t('allottedZone', { defaultValue: 'Allotted Zone' })}</Text>
+              <Text style={styles.cardSub}>{t('viewAllottedZones', { defaultValue: 'View zones allotted to you.' })}</Text>
+            </View>
+            <Ionicons name="chevron-forward" size={20} color={colors.textMuted} style={styles.arrowIcon} />
+          </Pressable>
+        ) : (
+          /* Team Card */
+          <Pressable
+            style={({ pressed }) => [
+              styles.card,
+              pressed && styles.cardPressed,
+            ]}
+            onPress={() => navigation.navigate('TeamScreen')}
+          >
+            <View style={styles.iconContainer}>
+              <Ionicons name="people-outline" size={26} color="#64748B" />
+            </View>
+            <View style={styles.cardDetails}>
+              <Text style={styles.cardTitle}>{t('team', { defaultValue: 'Team' })}</Text>
+              <Text style={styles.cardSub}>{t('manageTeam', { defaultValue: 'Manage users, installers, and pending approvals.' })}</Text>
+            </View>
+            <Ionicons name="chevron-forward" size={20} color={colors.textMuted} style={styles.arrowIcon} />
+          </Pressable>
+        )}
       </View>
     </SafeAreaView>
   );

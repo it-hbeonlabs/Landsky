@@ -157,7 +157,7 @@ async function attemptTokenRefresh() {
       const response = await fetch(`${BASE_URL}/api/auth/refresh`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ refresh_token: refreshToken }),
+        body: JSON.stringify({ refresh_token: refreshToken, client_type: 'app' }),
       });
 
       if (!response.ok) {
@@ -206,6 +206,7 @@ export async function apiLogin(username, password) {
       body: JSON.stringify({
         username: username.trim(),
         password,
+        client_type: 'app',
       }),
     });
 
@@ -281,7 +282,7 @@ export async function apiRegister({ email, password, username, first_name, last_
     return { success: false, error: data.error || 'Registration failed' };
   }
   // Backend puts new accounts into pending_accounts — no tokens returned.
-  // The user must wait for admin/client approval before logging in.
+  // The user must wait for superadmin/client approval before logging in.
   return { success: true, message: data.message || 'Registration request sent successfully. Pending approval.' };
 }
 
@@ -793,6 +794,120 @@ export async function apiRejectAccount(pendingId) {
     return { success: false, error: data.error || 'Failed to reject account' };
   }
   return { success: true, message: data.message };
+}
+
+// ══════════════════════════════════════════════════════════════════════════════
+// ZONE ALLOTMENT ENDPOINTS
+// ══════════════════════════════════════════════════════════════════════════════
+
+export async function apiFetchZones(userId = null) {
+  const qs = userId ? `?user_id=${encodeURIComponent(userId)}` : '';
+  const response = await apiFetch(`/api/zones${qs}`);
+  if (!response.ok) return [];
+  return response.json();
+}
+
+export async function apiFetchUserZones(userId) {
+  const response = await apiFetch(`/api/zones/user/${encodeURIComponent(userId)}`);
+  if (!response.ok) {
+    const data = await response.json().catch(() => ({}));
+    return { success: false, zones: [], error: data.error || 'Failed to fetch member zones' };
+  }
+  const zones = await response.json();
+  return { success: true, zones: Array.isArray(zones) ? zones : [] };
+}
+
+export async function apiAllotZone({ user_id, district, nagarpalika, ward }) {
+  const response = await apiFetch('/api/zones', {
+    method: 'POST',
+    body: JSON.stringify({ user_id, district, nagarpalika, ward }),
+  });
+  const data = await response.json().catch(() => ({}));
+  if (!response.ok) {
+    return { success: false, error: data.error || 'Failed to allot zone' };
+  }
+  return { success: true, zone: data };
+}
+
+export async function apiDeleteZoneAllotment(zoneId) {
+  const response = await apiFetch(`/api/zones/${encodeURIComponent(zoneId)}`, {
+    method: 'DELETE',
+  });
+  const data = await response.json().catch(() => ({}));
+  if (!response.ok) {
+    return { success: false, error: data.error || 'Failed to remove zone allotment' };
+  }
+  return { success: true };
+}
+
+// ══════════════════════════════════════════════════════════════════════════════
+// DISTRICT ENDPOINTS
+// ══════════════════════════════════════════════════════════════════════════════
+
+export async function apiFetchDistricts() {
+  try {
+    const response = await apiFetch('/api/districts');
+    if (!response.ok) {
+      return { success: false, status: response.status, districts: [] };
+    }
+    const data = await response.json();
+    return { success: true, districts: Array.isArray(data) ? data : [] };
+  } catch (err) {
+    return { success: false, status: 0, districts: [], error: err?.message || 'Network error' };
+  }
+}
+
+export async function apiCreateDistrict(name, status = 'Active') {
+  try {
+    const response = await apiFetch('/api/districts', {
+      method: 'POST',
+      body: JSON.stringify({ name, status }),
+    });
+    const data = await response.json().catch(() => ({}));
+    if (!response.ok) {
+      return {
+        success: false,
+        status: response.status,
+        error: data.error || 'Failed to create district',
+      };
+    }
+    return { success: true, district: data };
+  } catch (err) {
+    return { success: false, status: 0, error: err?.message || 'Network error' };
+  }
+}
+
+export async function apiFetchDistrictLocations() {
+  try {
+    const response = await apiFetch('/api/districts/locations');
+    if (!response.ok) {
+      return { success: false, status: response.status, data: null };
+    }
+    const data = await response.json();
+    return { success: true, data };
+  } catch (err) {
+    return { success: false, status: 0, data: null, error: err?.message || 'Network error' };
+  }
+}
+
+export async function apiCreateDistrictLocation({ state, district, ward, lat, lng }) {
+  try {
+    const response = await apiFetch('/api/districts/locations', {
+      method: 'POST',
+      body: JSON.stringify({ state, district, ward, lat, lng }),
+    });
+    const data = await response.json().catch(() => ({}));
+    if (!response.ok) {
+      return {
+        success: false,
+        status: response.status,
+        error: data.error || 'Failed to add location',
+      };
+    }
+    return { success: true, data };
+  } catch (err) {
+    return { success: false, status: 0, error: err?.message || 'Network error' };
+  }
 }
 
 

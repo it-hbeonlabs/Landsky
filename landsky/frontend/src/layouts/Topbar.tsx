@@ -11,10 +11,10 @@ export function Topbar() {
     fetchActiveFaultCount();
   }, [fetchActiveFaultCount]);
 
-  const displayName = name || username || 'Admin';
+  const displayName = name || username || 'User';
 
   const getInitials = (str: string) => {
-    if (!str) return 'AD';
+    if (!str) return 'US';
     const parts = str.trim().split(/\s+/).filter(Boolean);
     if (parts.length >= 2) {
       return (parts[0][0] + parts[parts.length - 1][0]).toUpperCase();

@@ -16,6 +16,10 @@ import {
   apiFetchPendingAccounts,
   apiApproveAccount,
   apiRejectAccount,
+  apiFetchZones,
+  apiFetchUserZones,
+  apiAllotZone,
+  apiDeleteZoneAllotment,
   apiFetchUsers,
   getStoredUser,
   getRefreshToken,
@@ -145,7 +149,7 @@ export const AppProvider = ({ children }) => {
     if (user) {
       refreshAssets();
       fetchNotifications();
-      if (user.role === 'User') {
+      if (user.role === 'User' || user.role === 'SuperAdmin') {
         fetchActiveMembers();
       }
 
@@ -154,9 +158,13 @@ export const AppProvider = ({ children }) => {
         refreshAssets();
       }, 2000);
     } else {
+      pendingStates.current = {};
       setStreetlights([]);
       setNotifications([]);
       setSchedules([]);
+      setPendingAccounts([]);
+      setActiveMembers([]);
+      setZoneAllotments([]);
     }
 
     return () => {
@@ -171,7 +179,7 @@ export const AppProvider = ({ children }) => {
     let displayRole = 'Installer';
     if (backendUser.role === 'superadmin' || backendUser.role === 'Superadmin' || backendUser.role === 'SuperAdmin') {
       displayRole = 'SuperAdmin';
-    } else if (backendUser.role === 'admin' || backendUser.role === 'Admin' || backendUser.role === 'user' || backendUser.role === 'User') {
+    } else if (backendUser.role === 'user' || backendUser.role === 'User') {
       displayRole = 'User';
     } else if (backendUser.role === 'installer' || backendUser.role === 'Installer') {
       displayRole = 'Installer';
@@ -361,7 +369,7 @@ export const AppProvider = ({ children }) => {
               brightness: finalBrightness,
               realStatus: rawRealStatus,
               realBrightness: `${rawRealBrightness}%`,
-              installer: device.installedBy || '',
+              installer: device.installedByName || device.installedBy || '',
               installedAt: device.createdAt || '',
               lastMaintenance: '',
               tenantId: '1',
@@ -488,6 +496,10 @@ export const AppProvider = ({ children }) => {
     try {
       const result = await apiLogin(loginId, password);
       if (result.success) {
+        pendingStates.current = {};
+        setStreetlights([]);
+        setNotifications([]);
+        setSchedules([]);
         const mappedUser = mapBackendUserToFrontend(result.user);
         setUser(mappedUser);
         return { success: true };
@@ -506,20 +518,28 @@ export const AppProvider = ({ children }) => {
 
   const logout = async () => {
     await apiLogout();
+    pendingStates.current = {};
     setUser(null);
     setStreetlights([]);
     setNotifications([]);
     setSchedules([]);
+    setPendingAccounts([]);
+    setActiveMembers([]);
+    setZoneAllotments([]);
   };
 
   const deleteUserAccount = async (username) => {
     if (!user?.id) return;
     const result = await apiDeleteUser(user.id, true); // isSelf = true
     if (result.success) {
+      pendingStates.current = {};
       setUser(null);
       setStreetlights([]);
       setNotifications([]);
       setSchedules([]);
+      setPendingAccounts([]);
+      setActiveMembers([]);
+      setZoneAllotments([]);
     } else {
       Alert.alert('Error', result.error || 'Failed to delete account');
     }
@@ -990,6 +1010,7 @@ export const AppProvider = ({ children }) => {
 
   const [pendingAccounts, setPendingAccounts] = useState([]);
   const [activeMembers, setActiveMembers] = useState([]);
+  const [zoneAllotments, setZoneAllotments] = useState([]);
 
   const fetchPendingAccounts = useCallback(async () => {
     try {
@@ -1011,6 +1032,44 @@ export const AppProvider = ({ children }) => {
     } catch (err) {
       console.log('Error fetching active members:', err);
     }
+  }, []);
+
+  const fetchZoneAllotments = useCallback(async () => {
+    try {
+      const data = await apiFetchZones();
+      if (Array.isArray(data)) {
+        setZoneAllotments(data);
+      }
+    } catch (err) {
+      console.log('Error fetching zone allotments:', err);
+    }
+  }, []);
+
+  const fetchMemberZones = useCallback(async (userId) => {
+    try {
+      return await apiFetchUserZones(userId);
+    } catch (err) {
+      console.log('Error fetching member zones:', err);
+      return { success: false, zones: [], error: 'Failed to fetch member zones' };
+    }
+  }, []);
+
+  const allotZone = useCallback(async (payload) => {
+    const result = await apiAllotZone(payload);
+    if (result.success && result.zone) {
+      setZoneAllotments(prev => [result.zone, ...prev]);
+      return { success: true, zone: result.zone };
+    }
+    return { success: false, error: result.error };
+  }, []);
+
+  const removeZoneAllotment = useCallback(async (zoneId) => {
+    const result = await apiDeleteZoneAllotment(zoneId);
+    if (result.success) {
+      setZoneAllotments(prev => prev.filter(z => z.id !== zoneId));
+      return { success: true };
+    }
+    return { success: false, error: result.error };
   }, []);
 
   const removeMember = useCallback(async (userId) => {
@@ -1100,6 +1159,11 @@ export const AppProvider = ({ children }) => {
         activeMembers,
         fetchActiveMembers,
         removeMember,
+        zoneAllotments,
+        fetchZoneAllotments,
+        fetchMemberZones,
+        allotZone,
+        removeZoneAllotment,
       }}
     >
       {children}

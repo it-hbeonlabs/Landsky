@@ -259,7 +259,9 @@ export function Gateways() {
                     <div className="font-mono text-xs text-[var(--text-secondary)] truncate">
                       {(gateway.lat ?? 0).toFixed(5)}°, {(gateway.lng ?? 0).toFixed(5)}°
                     </div>
-                    <div className="text-xs text-[var(--text-secondary)]">System User #{gateway.installedBy || 1}</div>
+                    <div className="text-xs text-[var(--text-secondary)]">
+                      {gateway.installedByName || (gateway.installedBy ? `User #${gateway.installedBy}` : 'N/A')}
+                    </div>
                     <div className="text-xs text-[var(--text-secondary)]">
                       {gateway.installedAt ? new Date(gateway.installedAt).toLocaleDateString() : 'N/A'}
                     </div>

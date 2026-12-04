@@ -19,7 +19,7 @@ async function refreshAuthTokens(): Promise<string | null> {
       const refreshResponse = await fetch(`${SERVER_IP}/api/auth/refresh`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ refresh_token: refreshToken })
+        body: JSON.stringify({ refresh_token: refreshToken, client_type: 'website' })
       });
 
       if (refreshResponse.ok) {

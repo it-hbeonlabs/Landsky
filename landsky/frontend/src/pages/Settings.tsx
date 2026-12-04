@@ -52,7 +52,7 @@ export function Settings() {
   const { isDarkMode, toggleTheme, username, name, email, role, logout } = useAppStore();
   const [notifications, setNotifications] = useState(true);
 
-  const displayName = name || username || 'Admin';
+  const displayName = name || username || 'User';
 
   const formatRole = (r: string) => {
     if (!r) return 'User';
@@ -64,7 +64,7 @@ export function Settings() {
   };
 
   const getInitials = (str: string) => {
-    if (!str) return 'AD';
+    if (!str) return 'US';
     const parts = str.trim().split(/\s+/).filter(Boolean);
     if (parts.length >= 2) {
       return (parts[0][0] + parts[parts.length - 1][0]).toUpperCase();

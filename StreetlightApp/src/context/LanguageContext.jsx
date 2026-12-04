@@ -1,7 +1,7 @@
 import React, { createContext, useContext, useEffect, useState } from 'react';
 import { useTranslation as useReactI18NextTranslation } from 'react-i18next';
 import AsyncStorage from '@react-native-async-storage/async-storage';
-import { LANGUAGES } from '../constants/translations';
+import { LANGUAGES } from '../i18n/translations';
 
 const LanguageContext = createContext(undefined);
 

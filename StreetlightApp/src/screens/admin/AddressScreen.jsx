@@ -1,41 +1,49 @@
-import React, { useState, useEffect } from 'react';
-import { View, Text, StyleSheet, FlatList } from 'react-native';
+import React, { useState, useCallback } from 'react';
+import {
+  View,
+  Text,
+  StyleSheet,
+  FlatList,
+  Pressable,
+} from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
+import { useFocusEffect } from '@react-navigation/native';
 import { useTheme } from '../../context/ThemeContext';
-import { useApp } from '../../context/AppContext';
 import { useTranslation } from '../../context/LanguageContext';
 import { Spacing } from '../../constants/spacing';
 import { Roundness } from '../../constants/layout';
-import AddressService from '../../services/AddressService';
+import { AddressService } from '../../services/AddressService';
 import DistrictsCard from '../../components/DistrictsCard';
 import SearchBar from '../../components/SearchBar';
-
+import AddLocationModal from '../../components/AddLocationModal';
 
 const AddressScreen = ({ navigation }) => {
   const { colors } = useTheme();
-  const { streetlights } = useApp();
   const { t } = useTranslation();
-  
-  const [districts, setDistricts] = useState([]);
+
+  const [districts, setDistricts] = useState(() => AddressService.getDistricts());
   const [searchQuery, setSearchQuery] = useState('');
-  
-  const totalGateways = React.useMemo(() => {
-    return streetlights ? new Set(streetlights.filter(l => l.gateway_id).map(l => l.gateway_id)).size : 24;
-  }, [streetlights]);
-  
-  const totalLights = React.useMemo(() => {
-    return streetlights ? streetlights.length : 520;
-  }, [streetlights]);
-  
-  useEffect(() => {
-    // In the future, we would map real gateways/lights to these districts if they had location tags.
-    // For now, AddressService provides the static mapped hierarchy just like the web app.
-    setDistricts(AddressService.getDistricts());
-  }, [streetlights]);
+  const [showAddModal, setShowAddModal] = useState(false);
+
+  const loadDistricts = useCallback(() => {
+    let active = true;
+    AddressService.fetchDistricts().then((list) => {
+      if (active) {
+        setDistricts([...list]);
+      }
+    });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  useFocusEffect(loadDistricts);
 
   const filteredDistricts = React.useMemo(() => {
-    return districts.filter(d => d.name.toLowerCase().includes(searchQuery.toLowerCase()));
+    const q = searchQuery.trim().toLowerCase();
+    if (!q) return districts;
+    return districts.filter(d => d.name.toLowerCase().includes(q));
   }, [districts, searchQuery]);
 
   const renderHeader = () => (
@@ -46,31 +54,30 @@ const AddressScreen = ({ navigation }) => {
         </Pressable>
         <Text style={[styles.pageTitle, { color: colors.text }]}>{t('districts', { defaultValue: 'Districts' })}</Text>
       </View>
-      
-      {/* <Text style={[styles.pageSubtitle, { color: colors.textMuted }]}>
-        Browse active smart street lighting districts across the region, inspect nagarpalika and ward directories, and drill into live light health.
-      </Text> */}
 
-      <View style={styles.kpiContainer}>
-        <View style={[styles.kpiBox, { backgroundColor: colors.surface, borderColor: colors.border }]}>
-          <Text style={[styles.kpiLabel, { color: colors.textMuted }]}>{t('districts', { defaultValue: 'Districts' })}</Text>
-          <Text style={[styles.kpiValue, { color: colors.text }]}>{districts.length}</Text>
-        </View>
-        <View style={[styles.kpiBox, { backgroundColor: colors.surface, borderColor: colors.border }]}>
-          <Text style={[styles.kpiLabel, { color: colors.textMuted }]}>{t('gateways', { defaultValue: 'Gateways' })}</Text>
-          <Text style={[styles.kpiValue, { color: colors.text }]}>{totalGateways}</Text>
-        </View>
-        <View style={[styles.kpiBox, { backgroundColor: colors.surface, borderColor: colors.border }]}>
-          <Text style={[styles.kpiLabel, { color: colors.textMuted }]}>{t('streetLights', { defaultValue: 'Street Lights' })}</Text>
-          <Text style={[styles.kpiValue, { color: colors.text }]}>{totalLights}</Text>
-        </View>
+      <Text style={[styles.pageSubtitle, { color: colors.textMuted }]}>
+        {t('districts', { defaultValue: 'Districts' })}: {districts.length}
+      </Text>
+
+      <View style={styles.searchRow}>
+        <SearchBar
+          value={searchQuery}
+          onChangeText={setSearchQuery}
+          placeholder={t('searchDistrict', { defaultValue: 'Search district...' })}
+          containerStyle={styles.searchBarInRow}
+        />
+        <Pressable
+          onPress={() => setShowAddModal(true)}
+          accessibilityLabel={t('addLocation', { defaultValue: 'Add Location' })}
+          style={({ pressed }) => [
+            styles.addButton,
+            { backgroundColor: colors.accent },
+            pressed && { opacity: 0.85, transform: [{ scale: 0.96 }] },
+          ]}
+        >
+          <Ionicons name="add" size={24} color="#FFFFFF" />
+        </Pressable>
       </View>
-      
-      <SearchBar 
-        value={searchQuery} 
-        onChangeText={setSearchQuery} 
-        placeholder={t('searchDistrict', { defaultValue: 'Search district...' })}
-      />
     </View>
   );
 
@@ -83,18 +90,29 @@ const AddressScreen = ({ navigation }) => {
           keyExtractor={(item) => item.id}
           contentContainerStyle={styles.listContent}
           renderItem={({ item }) => (
-            <DistrictsCard 
-              district={item} 
-              onPress={() => navigation.navigate('NagarpalikasScreen', { districtId: item.id })} 
+            <DistrictsCard
+              district={item}
+              onPress={() => navigation.navigate('NagarpalikasScreen', { districtId: item.id })}
             />
           )}
+          ListEmptyComponent={
+            <View style={[styles.emptyBox, { backgroundColor: colors.surface, borderColor: colors.border }]}>
+              <Text style={[styles.emptyText, { color: colors.textMuted }]}>
+                {t('noDistrictsMatch', { defaultValue: 'No districts match your search.' })}
+              </Text>
+            </View>
+          }
         />
       </View>
+
+      <AddLocationModal
+        visible={showAddModal}
+        onClose={() => setShowAddModal(false)}
+        onLocationAdded={(updatedDistricts) => setDistricts([...updatedDistricts])}
+      />
     </SafeAreaView>
   );
 };
-
-import { Pressable } from 'react-native';
 
 const styles = StyleSheet.create({
   container: {
@@ -102,7 +120,7 @@ const styles = StyleSheet.create({
   },
   listContent: {
     paddingHorizontal: Spacing.md,
-    paddingBottom: Spacing.xxl * 2, // Space for bottom tab
+    paddingBottom: Spacing.xxl * 2,
   },
   headerContainer: {
     paddingHorizontal: Spacing.md,
@@ -127,32 +145,39 @@ const styles = StyleSheet.create({
     fontSize: 24,
     fontWeight: '800',
   },
-  // pageSubtitle: {
-  //   fontSize: 14,
-  //   lineHeight: 20,
-  //   marginBottom: Spacing.lg,
-  // },
-  kpiContainer: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    gap: Spacing.sm,
-    marginTop: Spacing.sm,
+  pageSubtitle: {
+    fontSize: 14,
+    fontWeight: '500',
     marginBottom: Spacing.lg,
   },
-  kpiBox: {
+  searchRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: Spacing.sm,
+    marginBottom: Spacing.xs,
+  },
+  searchBarInRow: {
     flex: 1,
+    marginBottom: 0,
+  },
+  addButton: {
+    width: 48,
+    height: 48,
+    borderRadius: Roundness.round,
+    justifyContent: 'center',
+    alignItems: 'center',
+  },
+  emptyBox: {
     borderWidth: 1.2,
-    borderRadius: Roundness.md,
-    padding: Spacing.md,
+    borderStyle: 'dashed',
+    borderRadius: Roundness.lg,
+    padding: Spacing.xl,
+    alignItems: 'center',
+    justifyContent: 'center',
   },
-  kpiLabel: {
-    fontSize: 11,
-    fontWeight: '600',
-    marginBottom: 4,
-  },
-  kpiValue: {
-    fontSize: 20,
-    fontWeight: '800',
+  emptyText: {
+    fontSize: 14,
+    fontWeight: '500',
   },
 });
 

@@ -23,18 +23,32 @@ import { openAuthenticatedEventSource } from './utils/security';
 function App() {
   useTheme();
   const isAuthenticated = useAppStore((s) => s.isAuthenticated);
+  const role            = useAppStore((s) => s.role);
+  const token           = useAppStore((s) => s.token);
   const currentPage     = useAppStore((s) => s.currentPage);
+  const logout          = useAppStore((s) => s.logout);
   const fetchDevices    = useAppStore((s) => s.fetchDevices);
   const fetchGateways   = useAppStore((s) => s.fetchGateways);
+  const fetchDistricts  = useAppStore((s) => s.fetchDistricts);
   const fetchCurrentUser = useAppStore((s) => s.fetchCurrentUser);
   
   const [authMode, setAuthMode] = useState<'login' | 'register'>('login');
 
+  const isInstallerSession =
+    isAuthenticated && String(role || '').toLowerCase().trim() === 'installer';
+
   useEffect(() => {
-    if (isAuthenticated) {
+    if (isInstallerSession) {
+      logout();
+    }
+  }, [isInstallerSession, logout]);
+
+  useEffect(() => {
+    if (isAuthenticated && !isInstallerSession) {
       fetchCurrentUser();
       fetchDevices();
       fetchGateways();
+      fetchDistricts();
 
       // Real-time updates via authenticated Server-Sent Events (SSE)
       const closeSse = openAuthenticatedEventSource(SERVER_IP, (event) => {
@@ -60,7 +74,7 @@ function App() {
         clearInterval(interval);
       };
     }
-  }, [isAuthenticated, fetchDevices, fetchGateways, fetchCurrentUser]);
+  }, [isAuthenticated, isInstallerSession, token, fetchDevices, fetchGateways, fetchDistricts, fetchCurrentUser]);
 
   useEffect(() => {
     // Initial page load path mapping
@@ -82,7 +96,7 @@ function App() {
     return () => window.removeEventListener('popstate', handlePopState);
   }, []);
 
-  if (!isAuthenticated) {
+  if (!isAuthenticated || isInstallerSession) {
     if (authMode === 'register') {
       return (
         <>

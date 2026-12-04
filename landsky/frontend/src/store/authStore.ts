@@ -28,10 +28,14 @@ export const createAuthSlice = (set: any) => ({
       const response = await fetch(`${SERVER_IP}/api/auth/login`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ email: user, password: pass })
+        body: JSON.stringify({ email: user, password: pass, client_type: 'website' })
       });
       if (response.ok) {
         const data = await response.json();
+        const userRole = String(data.user?.role || '').toLowerCase().trim();
+        if (userRole === 'installer') {
+          throw new Error('Installers are not allowed to log in to the website. Please use the mobile app.');
+        }
         const displayName = formatDisplayName(data.user);
         set({ 
           isAuthenticated: true, 
@@ -41,7 +45,19 @@ export const createAuthSlice = (set: any) => ({
           role: data.user.role || 'user',
           token: data.access_token || data.token,
           refreshToken: data.refresh_token || data.refreshToken,
-          currentPage: 'dashboard' as any 
+          currentPage: 'dashboard' as any,
+          devices: [],
+          gateways: [],
+          faults: [],
+          activeFaultCount: 0,
+          lights: [],
+          telemetryHistory: [],
+          selectedGatewayId: null,
+          selectedLightId: null,
+          isLoadingDevices: false,
+          isLoadingGateways: false,
+          deviceFetchError: null,
+          gatewayFetchError: null,
         });
         return true;
       }
@@ -59,6 +75,11 @@ export const createAuthSlice = (set: any) => ({
       const response = await fetchWithAuth(`${SERVER_IP}/api/auth/me`);
       if (response.ok) {
         const userData = await response.json();
+        if (String(userData?.role || '').toLowerCase().trim() === 'installer') {
+          const store = (await import('./useAppStore')).useAppStore.getState();
+          await store.logout();
+          return;
+        }
         const displayName = formatDisplayName(userData);
         set({
           name: displayName,
@@ -103,6 +124,27 @@ export const createAuthSlice = (set: any) => ({
         }).catch(() => {});
       }
     } catch (_) {}
-    set({ isAuthenticated: false, username: '', name: '', email: '', role: '', token: null, refreshToken: null, currentPage: 'dashboard' as any });
+    set({
+      isAuthenticated: false,
+      username: '',
+      name: '',
+      email: '',
+      role: '',
+      token: null,
+      refreshToken: null,
+      currentPage: 'dashboard' as any,
+      devices: [],
+      gateways: [],
+      faults: [],
+      activeFaultCount: 0,
+      lights: [],
+      telemetryHistory: [],
+      selectedGatewayId: null,
+      selectedLightId: null,
+      isLoadingDevices: false,
+      isLoadingGateways: false,
+      deviceFetchError: null,
+      gatewayFetchError: null,
+    });
   },
 });

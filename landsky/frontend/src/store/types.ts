@@ -64,6 +64,7 @@ export interface Gateway {
   location: { x: number; y: number };
   installedAt: string;
   installedBy: number;
+  installedByName?: string;
   createdAt: string;
   updatedAt: string;
   id: string;
@@ -130,6 +131,7 @@ export interface ApiGatewayItem {
   location?: { x: number; y: number };
   installedAt?: string;
   installedBy?: number;
+  installedByName?: string;
   createdAt?: string;
   updatedAt?: string;
   connectedLights?: number;

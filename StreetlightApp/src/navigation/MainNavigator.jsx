@@ -24,6 +24,7 @@ import AddGatewayScreen from '../screens/gateway/AddGatewayScreen';
 import GatewayDetailScreen from '../screens/gateway/GatewayDetailScreen';
 import GatewayScreen from '../screens/gateway/GatewayScreen';
 import TeamScreen from '../screens/team/TeamScreen';
+import TeamDetailScreen from '../screens/team/AllottedZoneScreen';
 import MapScreen from '../screens/map/MapScreen';
 
 import AddressScreen from '../screens/admin/AddressScreen';
@@ -148,6 +149,8 @@ export const MainNavigator = () => {
 
       {/* Team screens */}
       <Stack.Screen name="TeamScreen" component={TeamScreen} />
+      <Stack.Screen name="TeamDetail" component={TeamDetailScreen} />
+      <Stack.Screen name="AllottedZoneScreen" component={TeamDetailScreen} />
     </Stack.Navigator>
   );
 };

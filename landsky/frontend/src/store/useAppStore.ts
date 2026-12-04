@@ -39,6 +39,9 @@ export interface AppState {
   removeDevice: (id: string) => void;
 
   districts: District[];
+  fetchDistricts: () => Promise<void>;
+  addDistrict: (name: string) => Promise<{ success: boolean; error?: string; district?: District }>;
+  addLocation: (payload: { state: string; district: string; ward: string; lat?: number; lng?: number }) => Promise<{ success: boolean; error?: string }>;
   selectedDistrictId: string | null;
   setSelectedDistrictId: (id: string | null) => void;
 
@@ -82,7 +85,7 @@ export const useAppStore = create<AppState>()(
       ...createAuthSlice(set),
       ...createDeviceSlice(set, get),
       ...createGatewaySlice(set),
-      ...createProjectSlice(set),
+      ...createProjectSlice(set, get),
       ...createAssetSlice(set),
     }),
     {

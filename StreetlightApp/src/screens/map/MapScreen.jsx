@@ -15,8 +15,9 @@ const MapScreen = ({ route, navigation }) => {
   const { t } = useTranslation();
   const webViewRef = useRef(null);
   
-  // Optional wardId if navigated from Wards directory
+  // Optional wardId if navigated from Wards directory, or focusLocation from AllottedZoneCard
   const wardId = route?.params?.wardId || null;
+  const focusLocation = route?.params?.focusLocation || null;
 
   // Filter streetlights by ward if wardId is provided
   const mapLights = useMemo(() => {
@@ -87,6 +88,7 @@ const MapScreen = ({ route, navigation }) => {
         }).addTo(map);
 
         window.markers = [];
+        window.focusMarker = null;
 
         function escapeHtml(str) {
           return String(str == null ? '' : str)
@@ -97,7 +99,28 @@ const MapScreen = ({ route, navigation }) => {
             .replace(/'/g, '&#39;');
         }
 
-        window.updateMapData = function(lightDataStr, firstLoad) {
+        window.focusOnLocation = function(lat, lng, zoom, label) {
+          if (typeof lat !== 'number' || typeof lng !== 'number') return;
+          if (window.focusMarker) {
+            map.removeLayer(window.focusMarker);
+            window.focusMarker = null;
+          }
+          const iconHtml = '<div style="color: #0284C7; font-size: 28px; text-align: center; text-shadow: 0 2px 6px rgba(0,0,0,0.35);"><i class="fas fa-map-marker-alt"></i></div>';
+          const zoneIcon = L.divIcon({
+            html: iconHtml,
+            className: 'custom-zone-marker-icon',
+            iconSize: [28, 28],
+            iconAnchor: [14, 28],
+            popupAnchor: [0, -28]
+          });
+          window.focusMarker = L.marker([lat, lng], { icon: zoneIcon }).addTo(map);
+          if (label) {
+            window.focusMarker.bindPopup('<b>' + escapeHtml(label) + '</b>').openPopup();
+          }
+          map.setView([lat, lng], zoom || 14);
+        };
+
+        window.updateMapData = function(lightDataStr, firstLoad, skipFitBounds) {
           const lightData = JSON.parse(lightDataStr);
           const bounds = L.latLngBounds();
           let hasMarkers = false;
@@ -132,8 +155,8 @@ const MapScreen = ({ route, navigation }) => {
             hasMarkers = true;
           });
 
-          // Fit map to markers only on first load so user zoom isn't disrupted
-          if (firstLoad && hasMarkers) {
+          // Fit map to markers only on first load unless a specific focusLocation was requested
+          if (!skipFitBounds && firstLoad && hasMarkers) {
             map.fitBounds(bounds, { padding: [50, 50], maxZoom: 16 });
           }
         };
@@ -144,22 +167,30 @@ const MapScreen = ({ route, navigation }) => {
 
   const isFirstLoad = useRef(true);
 
-  React.useEffect(() => {
+  const syncMapState = React.useCallback(() => {
     if (webViewRef.current) {
-      // Safely pass data to JS
       const safeData = JSON.stringify(JSON.stringify(mapLights));
+      const skipFit = Boolean(focusLocation);
+      const focusCall = focusLocation
+        ? `if (window.focusOnLocation) { window.focusOnLocation(${Number(focusLocation.latitude)}, ${Number(focusLocation.longitude)}, ${Number(focusLocation.zoom || 14)}, ${JSON.stringify(String(focusLocation.label || ''))}); }`
+        : '';
       const script = `
         try {
           if (window.updateMapData) {
-            window.updateMapData(${safeData}, ${isFirstLoad.current});
+            window.updateMapData(${safeData}, ${isFirstLoad.current}, ${skipFit});
           }
+          ${focusCall}
         } catch(e) {}
         true;
       `;
       webViewRef.current.injectJavaScript(script);
       isFirstLoad.current = false;
     }
-  }, [mapLights]);
+  }, [mapLights, focusLocation]);
+
+  React.useEffect(() => {
+    syncMapState();
+  }, [syncMapState]);
 
   const transparentSurface = isDark ? 'rgba(255,255,255,0.03)' : 'rgba(255,255,255,0.3)';
   const transparentIconBg = isDark ? 'rgba(255,255,255,0.1)' : 'rgba(0,0,0,0.05)';
@@ -177,6 +208,7 @@ const MapScreen = ({ route, navigation }) => {
           bounces={false}
           javaScriptEnabled={true}
           domStorageEnabled={true}
+          onLoadEnd={syncMapState}
         />
       </View>
       
@@ -196,7 +228,9 @@ const MapScreen = ({ route, navigation }) => {
                   <Ionicons name="location-outline" size={20} color={colors.accent} />
                 </View>
                 <View>
-                  <Text style={[styles.kpiTitle, { color: colors.text }]}>{wardId ? wardId : t('cityMap', { defaultValue: 'City Map' })}</Text>
+                  <Text style={[styles.kpiTitle, { color: colors.text }]}>
+                    {focusLocation?.label ? focusLocation.label : wardId ? wardId : t('cityMap', { defaultValue: 'City Map' })}
+                  </Text>
                   <Text style={[styles.kpiSubtitle, { color: colors.textMuted }]}>
                     {t('liveDeviceStatus', { defaultValue: 'Live device positions & status' })} • {t('updated', { defaultValue: 'Updated' })} {new Date().toLocaleTimeString([], {hour: '2-digit', minute:'2-digit', second:'2-digit'})}
                   </Text>

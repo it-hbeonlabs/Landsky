@@ -12,8 +12,4 @@ android/.gradle/
 android/app/build/
 ios/Pods/
 
-*.jks
-*.keystore
-
-StreetlightApp-git-backup/
-StreetlightApp-git-metadata/
+*.jksoreta/

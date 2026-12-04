@@ -6,12 +6,20 @@ import { useAppStore } from '../store/useAppStore';
 import { LightsData } from './LightsData';
 import { escapeHtml } from '../utils/security';
 
+interface FocusLocation {
+  lat: number;
+  lng: number;
+  zoom?: number;
+  label?: string;
+}
+
 interface CityMapProps {
   isOpen: boolean;
   onClose: () => void;
+  focusLocation?: FocusLocation | null;
 }
 
-export function CityMap({ isOpen, onClose }: CityMapProps) {
+export function CityMap({ isOpen, onClose, focusLocation }: CityMapProps) {
   const mapRef     = useRef<any>(null);
   const leafletRef = useRef<any>(null);
   const [activeLight, setActiveLight] = useState<any>(null);
@@ -122,17 +130,26 @@ export function CityMap({ isOpen, onClose }: CityMapProps) {
         leafletRef.current = null;
       }
 
-      // Centre on first device or default India
-      const centre = devices.length > 0
-        ? ([devices[0].lat, devices[0].lng] as [number, number])
-        : ([20.5937, 78.9629] as [number, number]);
+      // Centre on focusLocation if provided, otherwise first device or default India
+      const centre = focusLocation
+        ? ([focusLocation.lat, focusLocation.lng] as [number, number])
+        : devices.length > 0
+          ? ([devices[0].lat, devices[0].lng] as [number, number])
+          : ([20.5937, 78.9629] as [number, number]);
 
       map = L.map(mapRef.current, {
         center: centre,
-        zoom: 15,
+        zoom: focusLocation?.zoom || 15,
         zoomControl: true,
         attributionControl: true,
       });
+
+      if (focusLocation) {
+        const zoneMarker = L.marker([focusLocation.lat, focusLocation.lng]).addTo(map);
+        if (focusLocation.label) {
+          zoneMarker.bindPopup(`<b>${escapeHtml(focusLocation.label)}</b>`).openPopup();
+        }
+      }
 
       // Tile layer — dark vs light
       const tileUrl = isDarkMode
@@ -226,8 +243,8 @@ export function CityMap({ isOpen, onClose }: CityMapProps) {
         });
       });
 
-      // Fit map to all markers if multiple devices
-      if (devices.length > 1) {
+      // Fit map to all markers if multiple devices (unless focusing on a specific zone)
+      if (!focusLocation && devices.length > 1) {
         const bounds = L.latLngBounds(devices.map((d) => [d.lat, d.lng]));
         map.fitBounds(bounds, { padding: [60, 60] });
       }
@@ -238,7 +255,7 @@ export function CityMap({ isOpen, onClose }: CityMapProps) {
     // Small delay so the modal is fully rendered before measuring the container
     const tid = setTimeout(initMap, 120);
     return () => clearTimeout(tid);
-  }, [isOpen, isDarkMode, storeDevices, gateways, lights]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [isOpen, isDarkMode, storeDevices, gateways, lights, focusLocation]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // Update marker colours when telemetry changes without re-creating the map
   useEffect(() => {

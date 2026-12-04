@@ -45,11 +45,6 @@ const DistrictsCard = ({ district, onPress }) => {
         <MetricBox label={t('gateways', { defaultValue: 'Gateways' })} value={district.gatewayCount} colors={colors} />
         <MetricBox label={t('lights', { defaultValue: 'Lights' })} value={district.lightCount} colors={colors} />
       </View>
-
-      <View style={styles.actionButton}>
-        <Text style={[styles.actionText, { color: colors.text }]}>{t('openDistrictDirectory', { defaultValue: 'Open District Directory' })}</Text>
-        <Ionicons name="arrow-forward" size={16} color={colors.text} />
-      </View>
     </Pressable>
   );
 };
@@ -93,7 +88,6 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     flexWrap: 'wrap',
     gap: Spacing.sm,
-    marginBottom: Spacing.md,
   },
   metricBox: {
     width: '48%', // two per row approx
@@ -109,16 +103,6 @@ const styles = StyleSheet.create({
   metricValue: {
     fontSize: 18,
     fontWeight: '800',
-  },
-  actionButton: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    alignItems: 'center',
-    paddingTop: Spacing.sm,
-  },
-  actionText: {
-    fontSize: 13,
-    fontWeight: '700',
   },
 });
 

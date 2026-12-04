@@ -43,6 +43,7 @@ export const createGatewaySlice = (set: any) => ({
         },
         installedAt: item.installedAt ?? item.createdAt ?? '',
         installedBy: Number(item.installedBy ?? 0),
+        installedByName: item.installedByName ?? '',
         createdAt: item.createdAt ?? '',
         updatedAt: item.updatedAt ?? '',
         id: String(item.id || item.eui || ''),

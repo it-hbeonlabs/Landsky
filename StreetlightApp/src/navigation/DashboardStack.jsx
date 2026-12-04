@@ -8,13 +8,13 @@ const Stack = createNativeStackNavigator();
 
 export const DashboardStack = () => {
   const { user } = useApp();
-  const isAdmin = user?.role === 'User' || user?.role === 'SuperAdmin';
+  const isUserOrSuperAdmin = user?.role === 'User' || user?.role === 'SuperAdmin';
 
   return (
     <Stack.Navigator screenOptions={{ headerShown: false }}>
       <Stack.Screen 
         name="Dashboard" 
-        component={isAdmin ? AdminDashboardScreen : InstallerDashboardScreen} 
+        component={isUserOrSuperAdmin ? AdminDashboardScreen : InstallerDashboardScreen} 
       />
     </Stack.Navigator>
   );
